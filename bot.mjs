@@ -83,6 +83,8 @@ const CFG = {
   torneios: bool('TORNEIOS', '1'),           // inscrever no campeonato oficial quando der (grátis)
   chocadeira: bool('CHOCADEIRA', '1'),       // pôr Mystery Eggs da mochila para chocar
   ntfyTopico: env('NTFY_TOPICO', ''),            // canal do app ntfy no celular; vazio = desligado
+  discordWebhook: env('DISCORD_WEBHOOK', ''),    // webhook opcional do Discord (alertas shiny, drops raros e relatório diário)
+  discordRelatorioHora: Math.max(0, Math.min(23, Math.floor(num('DISCORD_RELATORIO_HORA', 23)))), // hora (Brasília) do relatório diário no Discord
   colecaoNota: bool('COLECAO_NOTA', '1'),        // guardar capturas com nota alta em vez de vender
   colecaoNotaMin: num('COLECAO_NOTA_MIN', 3.5),  // 3,5 = mínimo do Sacrifício e do Mercado
   colecaoQualMin: num('COLECAO_QUAL_MIN', 1.6),  // guarda qualidade >= X (o jogo aceita 1.1, 1.3, 1.5 ou 1.6; 0 desliga). 26/11: um Cherubi Q1.8 foi vendido ao NPC
@@ -92,6 +94,9 @@ const CFG = {
   tcMeta: num('TOP_CATCH_META', 200),           // para ao chegar a tantas espécies na semana
   tcHoras: num('TOP_CATCH_HORAS', 10),          // no máximo tantas horas por semana fora da hunt de XP
   tcMinPorHora: num('TOP_CATCH_MIN_POR_HORA', 4),
+  pokedex: bool('POKEDEX', '0'),                 // completar a Pokédex: hunt por hunt, até capturar cada espécie que falta
+  pokedexMaxMin: num('POKEDEX_MAX_MIN', 30),     // minutos na hunt de uma espécie sem capturar: pula ela por 24 h
+  pokedexSemBoost: bool('POKEDEX_SEM_BOOST', '1'), // espera o XP Boost acabar (não gasta boost em hunt de nível baixo)
   tcSemBoost: bool('TOP_CATCH_SEM_BOOST', '1'),   // espera o XP Boost acabar (não gasta boost em hunt de nível baixo) // rendendo menos que isso de espécies novas por hora, encerra a semana
   mercadoAlerta: bool('MERCADO_ALERTA', '1'),       // avisa item abaixo da média (lista ALERTA_ITENS) e item seu bom para vender
   mercadoAlertaMin: num('MERCADO_ALERTA_MIN', 30),   // minutos entre as checagens do Mercado
@@ -120,6 +125,7 @@ const CFG = {
   vdPiso: num('VD_PISO', 70),               // nunca anuncia abaixo de X% da média de 7 dias em Gemas
   vdAbaixo: num('VD_ABAIXO', 1),            // Gemas abaixo do anúncio mais barato de outro jogador
   vdMinimo: bool('VD_MINIMO', '0'),         // anuncia toda pedra a 2 Gemas, o mínimo do Mercado (25/11: milhares de unidades a 2)
+  vdItensExtra: String(env('VD_ITENS_EXTRA', 'Bronze Boss Token')).split(',').map((x) => x.trim()).filter(Boolean), // itens extras excedentes para vender em Gemas (respeitando reserva)
   // Revenda do que o sniper comprou: ANUNCIA SOZINHO no Mercado. Desligada por padrão
   sniperPkRevender: bool('SNIPER_PK_REVENDER', '0'),
   sniperPkAbaixo: num('SNIPER_PK_ABAIXO', 10),            // anuncia tantas Gemas abaixo do menor entre a média e o anúncio mais barato
@@ -230,6 +236,7 @@ const S = {
   ponteTimers: null,
   ponteReconectar: null,
   enviosMin: [],       // orçamento compartilhado de envios (<= 45/min entre jogador e bot)
+  loja: { aguardando: false, desde: 0, falhas: 0, pausadoAte: 0, enchendo: { pocao: false, revive: false, bola: false } }, // histerese e confirmação de compras NPC
   maxEquipe: 5,
   mortes: [],         // timestamps de desmaio do nosso time
   ultimaTrocaHunt: 0,
@@ -252,6 +259,11 @@ function mesclarEstado(p) {
     if (pokemons) S.pokemons = new Map(pokemons.map((k) => [k.id, k]));
     for (const k of pkMud ?? []) S.pokemons.set(k.id, k);
     for (const id of pkFora ?? []) S.pokemons.delete(id);
+    // Pokédex em pedaços, como o cliente do jogo faz (shared/estado-delta.mjs): só as espécies que mudaram
+    if (dexMud || dexFora) {
+      S.eu.pokedex = { ...(S.eu.pokedex ?? {}), ...(dexMud ?? {}) };
+      for (const chave of dexFora ?? []) delete S.eu.pokedex[chave];
+    }
   }
   if (S.stats.xp0 == null && S.eu.level != null) {
     S.stats.nivel0 = S.eu.level; S.stats.xp0 = xpAtualDe(S.eu); S.stats.ouro0 = S.eu.gold ?? 0;
@@ -453,6 +465,7 @@ function medirDegrau() {
 
 function huntAlvo() {
   if (CFG.huntFixa) return S.hunts.find((h) => h.slug === CFG.huntFixa) ?? null;
+  const dexHunt = huntDaPokedex(); if (dexHunt) return dexHunt;
   const tcHunt = huntDoTopCatch(); if (tcHunt) return tcHunt;
   const lv = S.eu?.level ?? 1;
   const agora = Date.now();
@@ -596,10 +609,16 @@ function tentarTrocaPendente() {
 }
 
 function comprar(kind, id, qty, preco) {
+  const agora = Date.now();
+  if (agora < (S.loja.pausadoAte ?? 0)) return false;
+  if (S.loja.aguardando && agora - S.loja.desde < 15_000) return false;
   const ouro = S.eu?.gold ?? 0;
-  const max = Math.floor((ouro * CFG.gastoMaxFracao) / preco);
+  const disponivel = Math.max(0, ouro - (CFG.ouroPiso ?? 0));
+  const max = Math.floor((Math.min(disponivel, ouro * CFG.gastoMaxFracao)) / preco);
   const q = Math.min(qty, max);
   if (q <= 0) return false;
+  S.loja.aguardando = true;
+  S.loja.desde = agora;
   log(`comprar ${q}× ${kind}:${id} (${q * preco} de ouro de ${ouro})`);
   const cd = contaDoDia(); if (cd) cd[kind === 'ball' ? 'bolasOuro' : id >= 200 && id <= 206 ? 'pocoesOuro' : 'outrosOuro'] += q * preco;
   enviar({ t: 'shop.buy', kind, id, qty: q });
@@ -618,26 +637,40 @@ function pocaoCerta(mhp) {
 }
 function cuidarDoEstoque() {
   const agora = Date.now();
-  if (agora - S.ultimaCompra < 60_000 || !S.eu) return;
+  if (agora - S.ultimaCompra < 30_000 || agora < (S.loja.pausadoAte ?? 0) || !S.eu) return;
+  if (S.loja.aguardando && agora - S.loja.desde < 15_000) return;
   const items = S.eu.items ?? {};
   const balls = S.eu.balls ?? {};
   const mhp = ativo()?.maxHp ?? 100;
   const pocao = pocaoCerta(mhp);
   const totalPocoes = POCOES.reduce((s, p) => s + (items[p.id] ?? 0), 0);
-  let comprou = false;
-  if (totalPocoes < CFG.minPocoes) comprou = comprar('item', pocao.id, 2 * CFG.minPocoes - totalPocoes, pocao.preco) || comprou;
+  // Histerese (inspirada no poke-mngr): entra em modo "enchendo" abaixo do mínimo e completa até 2× o mínimo
+  if (totalPocoes < CFG.minPocoes) S.loja.enchendo.pocao = true;
+  else if (totalPocoes >= 2 * CFG.minPocoes) S.loja.enchendo.pocao = false;
+  if (S.loja.enchendo.pocao && totalPocoes < 2 * CFG.minPocoes) {
+    if (comprar('item', pocao.id, 2 * CFG.minPocoes - totalPocoes, pocao.preco)) { S.ultimaCompra = agora; return; }
+  }
   const revives = (items[205] ?? 0) + (items[206] ?? 0);
-  if (revives < CFG.minRevives) comprou = comprar('item', REVIVE.id, 2 * CFG.minRevives - revives, REVIVE.preco) || comprou;
+  if (revives < CFG.minRevives) S.loja.enchendo.revive = true;
+  else if (revives >= 2 * CFG.minRevives) S.loja.enchendo.revive = false;
+  if (S.loja.enchendo.revive && revives < 2 * CFG.minRevives) {
+    if (comprar('item', REVIVE.id, 2 * CFG.minRevives - revives, REVIVE.preco)) { S.ultimaCompra = agora; return; }
+  }
   if (CFG.modoCaptura !== 'nao') {
     const totalBolas = Object.values(balls).reduce((s, n) => s + n, 0);
     // melhor bola compravel cujo caixa cobre ~30 min de arremessos (~630 bolas); o servidor aceita ~1 a cada 3 s
     const ouro = S.eu.gold ?? 0;
     const alvo = S.bolas.filter((b) => b.compravel && b.priceGold > 0 && ouro >= b.priceGold * 630).sort((x, y) => y.catchRate - x.catchRate)[0] ?? S.bolas.find((b) => b.id === 1);
     const temAlvo = balls[alvo?.id] ?? 0;
-    if (alvo?.priceGold && temAlvo < CFG.minBolas) comprou = comprar('ball', alvo.id, 2 * CFG.minBolas - temAlvo, alvo.priceGold) || comprou;
-    else if (totalBolas < CFG.minBolas) { const poke = S.bolas.find((b) => b.id === 1); if (poke?.priceGold) comprou = comprar('ball', 1, CFG.minBolas - totalBolas, poke.priceGold) || comprou; }
+    if (temAlvo < CFG.minBolas) S.loja.enchendo.bola = true;
+    else if (temAlvo >= 2 * CFG.minBolas) S.loja.enchendo.bola = false;
+    if (S.loja.enchendo.bola && alvo?.priceGold && temAlvo < 2 * CFG.minBolas) {
+      if (comprar('ball', alvo.id, 2 * CFG.minBolas - temAlvo, alvo.priceGold)) { S.ultimaCompra = agora; return; }
+    } else if (totalBolas < CFG.minBolas) {
+      const poke = S.bolas.find((b) => b.id === 1);
+      if (poke?.priceGold && comprar('ball', 1, 2 * CFG.minBolas - totalBolas, poke.priceGold)) { S.ultimaCompra = agora; return; }
+    }
   }
-  if (comprou) S.ultimaCompra = agora;
 }
 
 function melhorBola(shiny = false) {
@@ -663,7 +696,7 @@ function querCapturar(e) {
 
 function cuidarDaCaptura() {
   if (CFG.modoCaptura === 'nao' || CFG.modoCaptura === 'vip' || !S.eu?.huntSlug || S.eu?.noCentro) return;
-  if (S.eu.loja?.vip && S.eu.automation?.autoBallAteCapturar) return; // o servidor já lança (VIP)
+  if (S.eu.loja?.vip && (S.eu.automation?.autoBallSemParar || S.eu.automation?.autoBallAteCapturar)) return; // o servidor já lança (VIP)
   const agora = Date.now();
   for (const e of S.mobs.values()) {
     if (!e.morto || e.treinador) continue;
@@ -713,6 +746,90 @@ function cuidarDoSacrificio() {
   log(`Sacrifício: ${lote.length}× (${lote.map((p) => `${p.nome} N${Number(p.nota).toFixed(2)}`).slice(0, 6).join(', ')}) → +${ganho} pontos (barra ${pts}/1000)`);
   S.depurarAte = agora + 15_000;
   enviar({ t: 'sacrificio.sacrificar', pokemonIds: lote.map((p) => p.id) });
+}
+
+// ---------- Completar Pokédex: vai de hunt em hunt atrás das espécies que faltam ----------
+// Cada hunt tem uma espécie só. O alvo é a espécie que falta com a hunt mais baixa liberada: mata rápido e não morre,
+// então são mais corpos por minuto para a bola. Fica nela até a Pokédex marcar a captura e passa para a próxima.
+// Passou POKEDEX_MAX_MIN na hunt sem capturar (espécie difícil) ou a hunt matou demais: pula a espécie por 24 h.
+// Só anda com bola: VIP com o "Lançar sem Parar" ou CAPTURAR=sempre/rajada (cada corpo aceita uma tentativa).
+function dexEstado() { const D = (ACUM.dex ??= { pulados: {}, alvo: null, huntSlug: null, seg: 0, capturados: 0 }); D.feitos ??= []; return D; }
+// além da Pokédex do jogo, vale o que o bot viu capturar: depois de reiniciar, a ponte do navegador repete um
+// "welcome" antigo (30/11: Nv 729 com o treinador no 792) e a Pokédex dele não tem as capturas recentes
+function dexTemCaptura(id) {
+  const d = S.eu?.pokedex?.[id] ?? S.eu?.pokedex?.[String(id)];
+  return (d?.c ?? 0) > 0 || dexEstado().feitos.includes(Number(id));
+}
+function dexMarcar(id) { const D = dexEstado(), n = Number(id); if (n > 0 && n <= 1025 && !D.feitos.includes(n)) D.feitos.push(n); }
+function dexTeto() {
+  const lv = S.eu?.level ?? 1, pk = S.pokemons.get(S.eu?.activeId);
+  return Math.min(lv - CFG.margemNivel, pk?.level ? pk.level + CFG.huntAcimaPokemon : Infinity);
+}
+function dexCandidatos() {
+  const teto = dexTeto(), regs = regioesAtivas(), agora = Date.now(), D = dexEstado();
+  const porEsp = new Map(); // pokeId → hunt mais baixa liberada daquela espécie
+  for (const h of S.hunts) {
+    if (h.area === 'outland' || !regs.includes(h.area) || (h.nivel ?? 0) > teto) continue;
+    for (const sp of h.especies ?? []) {
+      const id = Number(sp.pokeId); // forma/Outland usam outra chave na Pokédex; id > 1025 fica de fora
+      if (id > 1025 || dexTemCaptura(id) || (D.pulados[id] ?? 0) > agora) continue;
+      const atual = porEsp.get(id);
+      if (!atual || h.nivel < atual.nivel) porEsp.set(id, h);
+    }
+  }
+  return [...porEsp].map(([id, h]) => ({ id, h })).sort((a, b) => a.h.nivel - b.h.nivel || a.id - b.id);
+}
+function huntDaPokedex() {
+  if (!CFG.pokedex || !S.dexAtivo) return null;
+  const D = dexEstado();
+  // alvo recém-capturado: escolhe o próximo já, senão a hunt de XP aparece por um instante entre um alvo e outro
+  if (D.alvo != null && dexTemCaptura(D.alvo)) cuidarDaPokedex();
+  if (!S.dexAtivo || D.alvo == null || dexTemCaptura(D.alvo)) return null;
+  return S.hunts.find((h) => h.slug === D.huntSlug) ?? null;
+}
+function pararPokedex(motivo) {
+  if (S.dexAtivo) log(`Pokédex: ${motivo}; volto para a hunt de XP`);
+  S.dexAtivo = false;
+}
+function cuidarDaPokedex() {
+  if (!CFG.pokedex || !S.eu || CFG.somenteLer || !S.hunts.length || !ESPECIES.size) { S.dexAtivo = false; return; }
+  const agora = Date.now(), D = dexEstado();
+  const dt = Math.min((agora - (S.dexTick ?? agora)) / 1000, 120); S.dexTick = agora;
+  for (const [k, d] of Object.entries(S.eu.pokedex ?? {})) if ((d?.c ?? 0) > 0) dexMarcar(k); // captura não se desfaz: junta tudo que já foi visto
+  const lanca = CFG.modoCaptura === 'vip' ? !!S.eu.loja?.vip : ['sempre', 'rajada'].includes(CFG.modoCaptura);
+  if (!lanca) return pararPokedex(`sem bola automática (CAPTURAR=${CFG.modoCaptura}${CFG.modoCaptura === 'vip' ? ', sem VIP' : ''})`);
+  const bst = S.eu.loja?.boosts ?? {}, boostAte = Math.max(Number(bst.xp) || 0, Number(bst.pokexp) || 0);
+  if (CFG.pokedexSemBoost && boostAte > agora) return pararPokedex(`pausado enquanto houver XP Boost (até ${new Date(boostAte).toLocaleString('pt-BR')})`);
+  const nome = (id) => ESPECIES.get(Number(id))?.nome ?? `#${id}`;
+  if (D.alvo != null && dexTemCaptura(D.alvo)) {
+    D.capturados++; log(`Pokédex: ✓ ${nome(D.alvo)} capturado (${Math.round(D.seg / 60)} min na hunt)`);
+    D.alvo = null;
+  }
+  if (D.alvo != null) {
+    if (S.eu.huntSlug === D.huntSlug && !S.eu.noCentro) D.seg += dt; // a viagem e o Centro não contam
+    const mortesAqui = (S.mortesHunt ?? []).filter(([t, h]) => h === D.huntSlug && agora - t < 10 * 60_000).length;
+    const motivo = D.seg >= CFG.pokedexMaxMin * 60 ? `${CFG.pokedexMaxMin} min sem capturar` : mortesAqui >= CFG.mortesParaRecuar ? `${mortesAqui} desmaios em 10 min` : null;
+    if (motivo) { D.pulados[D.alvo] = agora + 24 * 3600_000; log(`Pokédex: pulando ${nome(D.alvo)} por 24 h (${motivo})`); D.alvo = null; }
+  }
+  if (D.alvo == null) {
+    for (const [id, ate] of Object.entries(D.pulados)) if (ate <= agora) delete D.pulados[id];
+    const c = dexCandidatos();
+    if (!c.length) return pararPokedex('nenhuma espécie que falta ao alcance agora');
+    const esc = c.find((x) => x.h.slug === S.eu.huntSlug) ?? c[0]; // a da hunt atual primeiro: não viaja à toa
+    Object.assign(D, { alvo: esc.id, huntSlug: esc.h.slug, seg: 0 });
+    log(`Pokédex: alvo ${nome(esc.id)} em ${esc.h.nome} (nível ${esc.h.nivel}) · faltam ${c.length} ao alcance`);
+  }
+  if (!S.dexAtivo) log(`Pokédex: ligado (${D.feitos.length} espécies capturadas)`);
+  S.dexAtivo = true;
+}
+function dexPainel() {
+  if (!CFG.pokedex) return null;
+  const D = dexEstado(), agora = Date.now();
+  return {
+    ativo: !!S.dexAtivo, alvo: D.alvo != null ? { id: D.alvo, nome: ESPECIES.get(Number(D.alvo))?.nome ?? `#${D.alvo}`, hunt: S.hunts.find((h) => h.slug === D.huntSlug)?.nome ?? D.huntSlug, nivel: S.hunts.find((h) => h.slug === D.huntSlug)?.nivel ?? null, min: Math.round((D.seg ?? 0) / 60) } : null,
+    faltam: S.hunts.length && ESPECIES.size ? dexCandidatos().length : null, capturados: D.capturados ?? 0,
+    pulados: Object.values(D.pulados).filter((t) => t > agora).length, maxMin: CFG.pokedexMaxMin,
+  };
 }
 
 // ---------- Top Catch: espécies diferentes capturadas com bola na semana ----------
@@ -1285,8 +1402,21 @@ function aoBaratos(m) {
 // - preço: VD_ABAIXO abaixo do anúncio mais barato (resumo do market.itens), nunca abaixo de VD_PISO% da média de 7 dias;
 // - a cada 30 min (o jogo só deixa editar nesse ritmo) acompanha quem anunciar mais barato.
 // Item não paga pensão de vitrine; a taxa da venda em Gemas é 15% (shared/taxa-mercado.mjs TAXA_ORB_PLANA).
-const VD = { resumo: null, medias: null, em: 0, meus: [], meusEm: 0, ultimo: 0, pendente: null, linhas: {} }; // linhas: anúncios em Gemas por pedra (market.item)
-function vdPedras() { return [...ITEM_POR_NOME].filter(([n]) => / Stone$/.test(n) && !/^Mega /.test(n)).map(([n, id]) => ({ nome: n, id })); }
+const VD = { resumo: null, medias: null, em: 0, meus: [], meusEm: 0, ultimo: 0, pendente: null, linhas: {} }; // linhas: anúncios em Gemas por item (market.item)
+function vdPedras() {
+  const lista = [...ITEM_POR_NOME].filter(([n]) => / Stone$/.test(n) && !/^Mega /.test(n)).map(([n, id]) => ({ nome: n, id, reserva: CFG.vdReserva }));
+  const vistos = new Set(lista.map((x) => x.id));
+  // Itens excedentes configurados (ex.: Bronze Boss Token abaixo de BOSS_NIVEL_MIN, guardando reserva para Raid)
+  for (const nome of CFG.vdItensExtra ?? []) {
+    const id = ITEM_POR_NOME.get(nome);
+    if (!id || vistos.has(id)) continue;
+    if (/boss token/i.test(nome) && (S.eu?.level ?? 0) >= CFG.bossNivelMin) continue;
+    const reserva = /boss token/i.test(nome) ? Math.max(CFG.vdReserva, (CFG.tokenReserva ?? 1) + 1) : CFG.vdReserva;
+    lista.push({ nome, id, reserva });
+    vistos.add(id);
+  }
+  return lista;
+}
 function cuidarDosDrops() {
   if (!CFG.venderDrops || !S.eu || CFG.somenteLer || COLETA) return;
   const agora = Date.now();
@@ -1297,12 +1427,13 @@ function cuidarDosDrops() {
   if (VD.pendente && agora - VD.pendente.em < 30_000) return;
   VD.pendente = null;
   const presos = S.eu.automation?.itensPresos ?? {};
-  for (const { nome, id } of vdPedras()) {
+  for (const { nome, id, reserva } of vdPedras()) {
     const tenho = Number(S.eu.items?.[id] ?? 0); const r = VD.resumo[id]; const md = VD.medias[id]?.orb;
-    if (!md?.media || (md.unidades ?? 0) < 10) continue; // sem mercado em Gemas para essa pedra
+    if (!md?.media || (md.unidades ?? 0) < 10) continue; // sem mercado em Gemas para esse item
     const piso = Math.max(2, Math.ceil(md.media * CFG.vdPiso / 100));
     const meu = VD.meus.find((a) => a.tipo === 'item' && Number(a.itemId) === id && a.moeda === 'orb' && a.estado !== 'vendido');
-    const livre = tenho - Number(presos[id] ?? 0) - CFG.vdReserva;
+    const resMin = reserva ?? CFG.vdReserva;
+    const livre = tenho - Number(presos[id] ?? 0) - resMin;
     if (!meu && livre < 1) continue; // nada para vender nem anúncio para cuidar
     // lista completa de anúncios da pedra (market.item, a mesma da tela do item no jogo), renovada a cada 10 min
     const L = VD.linhas[id];
@@ -1351,7 +1482,8 @@ function vdAvisar() {
 }
 function aoDropsEvento(ev) {
   if (ev.k === 'marketCriado' && VD.pendente) { VD.pendente = null; VD.meusEm = 0; }
-  if (ev.k === 'marketVendido' && ev.moeda === 'orb' && / Stone/.test(ev.descricao ?? '')) {
+  const nomesExtras = (CFG.vdItensExtra ?? []).some((nm) => String(ev.descricao ?? '').toLowerCase().includes(nm.toLowerCase()));
+  if (ev.k === 'marketVendido' && ev.moeda === 'orb' && (/ Stone/.test(ev.descricao ?? '') || nomesExtras)) {
     const d = (ACUM.vdVendas ??= {}); const dia = chaveDia(); d[dia] = (d[dia] ?? 0) + (Number(ev.valor) || 0);
     log(`drops: vendeu ${ev.descricao} — recebeu ${ev.valor} Gemas (hoje ${d[dia]})`); VD.meusEm = 0;
     // lista das últimas vendas para o painel
@@ -1584,15 +1716,17 @@ function garantirAutomacoes() {
       return;
     }
   }
-  // VIP: o servidor lança até capturar, com as bolas da lista (melhores primeiro)
+  // VIP: o servidor lança sem parar, com as bolas da lista (melhores primeiro). Era "Lançar até Capturar", mas o
+  // servidor desliga esse a cada captura (30/11: 581 religadas para 575 capturas) e quem caía até religar ficava sem bola.
+  // Com uma tentativa por corpo, o gasto por corpo é o mesmo; o "sem Parar" só não tem esse buraco.
   const vip = !!S.eu.loja?.vip;
   const ballIdsVip = [...S.bolas].filter((b) => (S.eu.balls?.[b.id] ?? 0) > 0).sort((x, y) => y.catchRate - x.catchRate).map((b) => b.id);
   const querAutoBall = vip && CFG.modoCaptura !== 'nao' && ballIdsVip.length > 0;
   const ballIdsMudou = querAutoBall && JSON.stringify(a.ballIds ?? []) !== JSON.stringify(ballIdsVip);
-  if (querAutoBall && (!a.autoBallAteCapturar || ballIdsMudou) && Date.now() - (S.ultimoAutoBall ?? 0) > 60_000) {
+  if (querAutoBall && (!a.autoBallSemParar || a.autoBallAteCapturar || ballIdsMudou) && Date.now() - (S.ultimoAutoBall ?? 0) > 60_000) {
     S.ultimoAutoBall = Date.now();
-    log(`VIP: Lançar até Capturar ligado no servidor (bolas ${ballIdsVip.join(',')})`);
-    enviar(pacoteAuto(a, { autoBallAteCapturar: true, autoBallSemParar: false, ballIds: ballIdsVip }));
+    log(`VIP: Lançar sem Parar ligado no servidor (bolas ${ballIdsVip.join(',')})`);
+    enviar(pacoteAuto(a, { autoBallSemParar: true, autoBallAteCapturar: false, ballIds: ballIdsVip }));
     return;
   }
   // poção: a maior que não desperdiça (cura <= HP máx do ativo) primeiro, depois as maiores, depois as menores
@@ -1669,6 +1803,7 @@ function tique() {
   rodar('equipe', cuidarDaEquipe);
   rodar('evolução', cuidarDaEvolucao);
   rodar('hunt', cuidarDaHunt);
+  rodar('relatorioDiscord', cuidarDoRelatorioDiario);
   rodar('estoque', cuidarDoEstoque);
   rodar('passe', cuidarDoPasse);
   rodar('sacrifício', cuidarDoSacrificio);
@@ -1682,6 +1817,7 @@ function tique() {
   if (Date.now() - (HV.ultimaFoto ?? 0) > 10 * 60_000) { HV.ultimaFoto = Date.now(); fotografarRadar(); }
   if (['1', 'observar'].includes(CFG.sniperPk) && Date.now() - S.conectadoEm > 5 * 60_000) rodar('calibração da régua', () => calibrarRegua());
   rodar('preços do patrimônio', cuidarDosPrecos);
+  rodar('pokédex', cuidarDaPokedex);
   rodar('top catch', cuidarDoTopCatch);
   rodar('pvp', cuidarDoPvp);
 }
@@ -1757,6 +1893,7 @@ function aoEvento(ev) {
           ACUM.drops[nome] = (ACUM.drops[nome] ?? 0) + qtd;
           hoje().drops[nome] = (hoje().drops[nome] ?? 0) + qtd;
           if (!/potion|ball/i.test(nome) && !S.dropsVistos.has(nome)) { S.dropsVistos.add(nome); log(`drop novo: ${nome}`); }
+          verificarDropRaro(nome, qtd, S.eu?.huntSlug ?? 'hunt');
         }
         if (dropNomes.length || ev.nome) registrarFeedBatalha(dropNomes.length ? 'drop' : 'abate', `${ev.nome ?? 'Selvagem'} derrotado${dropNomes.length ? ` · +${dropNomes.join(', ')}` : ''}`);
       } else { S.stats.desmaios++; ACUM.desmaios++; hoje().desmaios++; S.mortes.push(Date.now()); (S.mortesHunt ??= []).push([Date.now(), S.eu?.huntSlug]); S.mortesHunt = S.mortesHunt.slice(-30); ACUM.mortesRecentes = S.mortes.slice(-20); log(`desmaiou! (${S.eu?.huntSlug ?? '?'})`); registrarFeedBatalha('desmaio', `Seu Pokémon desmaiou em ${S.eu?.huntSlug ?? 'hunt'}`); }
@@ -1764,6 +1901,9 @@ function aoEvento(ev) {
     case 'capturado':
       S.stats.capturas++; ACUM.capturas++; hoje().capturas++; if (ev.pokemon?.shiny) { ACUM.shinyCapturados++; hoje().shiny++; }
       S.capturados.unshift({ em: Date.now(), ...ev.pokemon }); S.capturados.length = Math.min(S.capturados.length, 30);
+      // Pokédex: guarda a espécie capturada (pelo id; o alvo também pelo nome) sem esperar a Pokédex do jogo atualizar
+      if (ev.pokemon?.speciesId != null) dexMarcar(ev.pokemon.speciesId);
+      if (ACUM.dex?.alvo != null && ESPECIES.get(Number(ACUM.dex.alvo))?.nome === ev.pokemon?.nome) dexMarcar(ACUM.dex.alvo);
       log(`capturou ${ev.pokemon?.shiny ? '✨ ' : ''}${ev.pokemon?.nome} Nv${ev.pokemon?.level} Q${ev.pokemon?.quality}${ev.vendidoAuto ? ` · Auto Venda ${Number(ev.vendidoAuto).toLocaleString('pt-BR')} de ouro` : ''}`);
       registrarFeedBatalha(ev.pokemon?.shiny ? 'shiny' : 'captura', `Capturou ${ev.pokemon?.shiny ? '✨ ' : ''}${ev.pokemon?.nome} Nv${ev.pokemon?.level} (Q${ev.pokemon?.quality ?? '?'}${ev.pokemon?.potencia ? ` · P${ev.pokemon.potencia}` : ''})`);
       if (Number(ev.vendidoAuto) > 0) { S.ultimoVendidoAuto = { valor: Number(ev.vendidoAuto), em: Date.now() }; registrarVenda(Number(ev.vendidoAuto), 'auto'); }
@@ -1785,8 +1925,9 @@ function aoEvento(ev) {
       const pb = (ACUM.porBola[ev.ballId ?? '?'] ??= { lancadas: 0, sucesso: 0 }); pb.lancadas++; if (ev.sucesso) pb.sucesso++;
       break;
     }
+    case 'compra': S.loja.aguardando = false; S.loja.falhas = 0; break;
     case 'bossEntrou': log(`boss: entrou em ${ev.nome} Nv${ev.nivel ?? '?'}${ev.auto ? ' (auto)' : ''}`); registrarFeedBatalha('boss', `Entrou no Boss ${ev.nome} Nv${ev.nivel ?? '?'}`); break;
-    case 'bossMorto': { const d = (ev.drops ?? []).map((x) => `${x.qtd ?? 1}× ${x.nome ?? x.itemId}`).join(', '); log(`boss: venceu ${ev.nome}${d ? ` — drops: ${d}` : ''}`); registrarFeedBatalha('boss', `Venceu Boss ${ev.nome}${d ? ` · ${d}` : ''}`); for (const x of ev.drops ?? []) { const n = x.nome ?? `item ${x.itemId}`; ACUM.drops[n] = (ACUM.drops[n] ?? 0) + (Number(x.qtd) || 1); } break; }
+    case 'bossMorto': { const d = (ev.drops ?? []).map((x) => `${x.qtd ?? 1}× ${x.nome ?? x.itemId}`).join(', '); log(`boss: venceu ${ev.nome}${d ? ` — drops: ${d}` : ''}`); registrarFeedBatalha('boss', `Venceu Boss ${ev.nome}${d ? ` · ${d}` : ''}`); for (const x of ev.drops ?? []) { const n = x.nome ?? `item ${x.itemId}`; const q = Number(x.qtd) || 1; ACUM.drops[n] = (ACUM.drops[n] ?? 0) + q; verificarDropRaro(n, q, `Boss ${ev.nome}`); } break; }
     case 'bossPerdeu': log(`boss: perdeu para ${ev.nome}`); registrarFeedBatalha('desmaio', `Perdeu para Boss ${ev.nome}`); break;
     case 'levelup': log('level up:', ev.quem ?? ''); registrarFeedBatalha('levelup', `Level up! ${ev.quem === 'treinador' ? `Treinador Nv ${ev.level ?? ''}` : (ev.nome ?? ev.quem ?? 'Pokémon')}`); if (ev.quem === 'treinador' && ev.level % 50 === 0) aviso('nivel', `Treinador chegou ao Nv ${ev.level}`, '', true); break;
     case 'evolucao': log('evolução!', JSON.stringify(ev).slice(0, 160)); registrarFeedBatalha('levelup', `Evolução: ${ev.de ?? ''} → ${ev.nome ?? ''}`); break;
@@ -1850,10 +1991,16 @@ function aoMensagem(m) {
     case 'welcome':
       S.welcome = true;
       clearTimeout(S.alarmeQueda); S.alarmeQueda = null;
-      if (!S.jaConectou) { S.jaConectou = true; aviso('voltou', 'Bot ligado e caçando'); }
-      else if (S.avisouQueda) { aviso('voltou', 'Bot reconectado', '', true); }
+      if (!S.jaConectou) {
+        S.jaConectou = true;
+        S.stats.offMs = (S.stats.offMs ?? 0) + Math.max(0, Date.now() - S.stats.inicio);
+        S.offDesde = null;
+        aviso('voltou', 'Bot ligado e caçando');
+      } else {
+        if (S.offDesde != null) { S.stats.offMs = (S.stats.offMs ?? 0) + Math.max(0, Date.now() - S.offDesde); S.offDesde = null; }
+        if (S.avisouQueda) aviso('voltou', 'Bot reconectado', '', true);
+      }
       S.avisouQueda = false;
-      S.stats.offMs = (S.stats.offMs ?? 0) + (Date.now() - (S.offDesde ?? S.stats.inicio)); S.offDesde = null;
       S.conectadoEm = Date.now();
       if (!S.restaurado) { S.restaurado = true; S.mortes = (ACUM.mortesRecentes ?? []).filter((t) => Date.now() - t < 10 * 60_000); S.desistiDegrau = { ...(ACUM.desistiDegrau ?? {}) }; S.mataPk = { ...(ACUM.mataPk ?? {}) }; }
       S.tentativas = 0;
@@ -1897,6 +2044,10 @@ function aoMensagem(m) {
     case 'erro':
       log('erro do servidor:', m.chave ?? m.msg ?? JSON.stringify(m).slice(0, 200));
       if (/devagar|muitas mensagens/i.test(String(m.msg ?? m.chave ?? ''))) { S.devagarAte = Date.now() + 10_000; log('servidor pediu calma: pausando envios por 10 s'); }
+      if (S.loja.aguardando && /shop|loja|ouro|gold|comprar|estoque|insuficiente/i.test(String(m.msg ?? m.chave ?? ''))) {
+        S.loja.aguardando = false; S.loja.falhas++;
+        if (S.loja.falhas >= 3) { S.loja.pausadoAte = Date.now() + 120_000; S.loja.falhas = 0; log('loja NPC: 3 falhas seguidas — pausando compras por 2 min'); }
+      }
       break;
   }
 }
@@ -2552,11 +2703,86 @@ function salvarAcum() {
   contaDoDia(); resumoDeOntem();
   escreverHistorico();
   try { writeFileSync(ARQ_STATS, JSON.stringify(ACUM, null, 1)); } catch {}
+  // Guarda snapshot do estado do jogo em mercado/ (ignorado no git) para hidratar na hora se o bot reiniciar com o Brave já aberto
+  if (S.eu?.level && S.hunts.length) {
+    try {
+      mkdirSync(join(AQUI, 'mercado'), { recursive: true });
+      writeFileSync(join(AQUI, 'mercado', 'ultimo-estado.json'), JSON.stringify({
+        em: Date.now(), hunts: S.hunts, bolas: S.bolas, tabelaTipos: S.tabelaTipos ?? null, maxEquipe: S.maxEquipe ?? 5,
+        eu: S.eu, pokemons: [...S.pokemons.values()],
+      }));
+    } catch {}
+  }
+}
+function hidratarSnapshotPonte() {
+  if (S.welcome && S.hunts.length && S.eu?.level) return false;
+  try {
+    const snap = JSON.parse(readFileSync(join(AQUI, 'mercado', 'ultimo-estado.json'), 'utf8'));
+    if (!snap?.eu?.level || !Array.isArray(snap.hunts) || !snap.hunts.length) return false;
+    S.hunts = snap.hunts; S.bolas = snap.bolas ?? []; S.tabelaTipos = snap.tabelaTipos ?? S.tabelaTipos; S.maxEquipe = snap.maxEquipe ?? 5;
+    S.eu = { ...(snap.eu ?? {}), ...(S.eu ?? {}) };
+    if (!S.pokemons.size && Array.isArray(snap.pokemons)) S.pokemons = new Map(snap.pokemons.map((k) => [k.id, k]));
+    S.welcome = true; S.jaConectou = true; S.conectadoEm = Date.now();
+    if (S.stats.xp0 == null && S.eu.level != null) { S.stats.nivel0 = S.eu.level; S.stats.xp0 = xpAtualDe(S.eu); S.stats.ouro0 = S.eu.gold ?? 0; }
+    log(`ponte: estado hidratado do snapshot (${S.hunts.length} hunts, Nv ${S.eu.level}) — sem precisar de F5`);
+    return true;
+  } catch { return false; }
 }
 setInterval(salvarAcum, 60_000);
 process.on('exit', salvarAcum);
 
-// ---------- aviso de shiny: log, shinies.log, painel e notificação do Windows ----------
+// ---------- aviso de shiny, drops raros e relatório diário (Windows, ntfy e Discord) ----------
+const RE_DROP_RARO = /(boss token|key fragment|fragmento de chave|shiny stone|mega .*stone|aoe tm|bicicleta|bicycle|mystery egg)/i;
+function avisarDiscord(titulo, descricao, cor = 0xf0c040, campos = []) {
+  if (!CFG.discordWebhook || !/^https:\/\/(discord\.com|discordapp\.com)\/api\/webhooks\//i.test(CFG.discordWebhook)) return Promise.resolve(false);
+  const embed = { title: titulo, description: descricao, color: cor, timestamp: new Date().toISOString(), footer: { text: `PokeIdle Bot · ${CFG.nick}` } };
+  if (campos.length) embed.fields = campos;
+  return fetch(CFG.discordWebhook, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ embeds: [embed] }),
+  }).then((r) => { if (!r.ok) log('Discord webhook falhou: HTTP', r.status); return r.ok; })
+    .catch((e) => { log('Discord webhook falhou:', e.message); return false; });
+}
+function verificarDropRaro(nome, qtd, origem) {
+  if (!RE_DROP_RARO.test(String(nome ?? ''))) return;
+  const d = hoje();
+  (d.dropsRaros ??= {})[nome] = (d.dropsRaros[nome] ?? 0) + qtd;
+  const titulo = `🌟 Drop raro: ${qtd > 1 ? `${qtd}× ` : ''}${nome}`;
+  const texto = `Obtido em ${origem} (Nv ${S.eu?.level ?? '?'})`;
+  log(`${titulo} — ${texto}`);
+  aviso('drop', titulo, texto);
+  avisarCelular('drop', titulo, texto);
+  avisarDiscord(titulo, texto, 0x38bdf8, [{ name: 'Hunt / Origem', value: String(origem), inline: true }, { name: 'Quantidade', value: String(qtd), inline: true }]);
+}
+function montarRelatorioDiario() {
+  const dia = chaveDia();
+  const d = (ACUM.dias ?? {})[dia] ?? {};
+  const horas = ((d.segundosOnline ?? 0) / 3600).toLocaleString('pt-BR', { maximumFractionDigits: 1 });
+  const ouroFarm = (d.ouroFim ?? 0) - (d.ouroIni ?? 0) - (d.ouroExtra ?? 0);
+  const raros = Object.entries(d.dropsRaros ?? {}).map(([k, v]) => `${v}× ${k}`).join(', ') || 'nenhum';
+  const pvp = S.eu?.pvp ? `${S.eu.pvp.tierId ?? '—'} · ${S.eu.pvp.pontos ?? 0} PR` : '—';
+  const campos = [
+    { name: 'Nível', value: `${d.nivelIni ?? '?'} → ${d.nivelFim ?? S.eu?.level ?? '?'}`, inline: true },
+    { name: 'Horas online', value: `${horas} h`, inline: true },
+    { name: 'Ouro líquido', value: `${ouroFarm.toLocaleString('pt-BR')} (vendas ${Number(d.vendas ?? 0).toLocaleString('pt-BR')})`, inline: true },
+    { name: 'Abates / Capturas', value: `${Number(d.abates ?? 0).toLocaleString('pt-BR')} / ${Number(d.capturas ?? 0).toLocaleString('pt-BR')}`, inline: true },
+    { name: 'Desmaios / Shinies', value: `${Number(d.desmaios ?? 0)} / ${Number(d.shiny ?? 0)}`, inline: true },
+    { name: 'PvP Ranqueado', value: pvp, inline: true },
+    { name: 'Drops raros hoje', value: raros, inline: false },
+  ];
+  return { dia, titulo: `📊 Relatório Diário — ${CFG.nick} (${dia})`, descricao: `Resumo automático do farm · Hunt atual: **${S.eu?.huntSlug ?? '—'}**`, campos };
+}
+function cuidarDoRelatorioDiario() {
+  if (!CFG.discordWebhook || !S.eu) return;
+  const agoraBr = new Date(Date.now() - 3 * 3600_000);
+  const dia = agoraBr.toISOString().slice(0, 10);
+  const horaBr = agoraBr.getUTCHours();
+  if (horaBr < CFG.discordRelatorioHora || ACUM.ultimoRelatorioDiscord === dia) return;
+  ACUM.ultimoRelatorioDiscord = dia;
+  const rel = montarRelatorioDiario();
+  log(`Discord: enviando relatório diário (${dia})`);
+  avisarDiscord(rel.titulo, rel.descricao, 0x4ade80, rel.campos);
+}
 function avisarShiny(tipo, titulo, texto, dados = {}) {
   const a = { em: Date.now(), tipo, titulo, texto, ...dados };
   S.alertas.unshift(a); S.alertas.length = Math.min(S.alertas.length, 50);
@@ -2564,6 +2790,7 @@ function avisarShiny(tipo, titulo, texto, dados = {}) {
   if (tipo !== 'teste') aviso(tipo, titulo, texto);
   try { appendFileSync(join(AQUI, 'shinies.log'), JSON.stringify({ ...a, quando: new Date(a.em).toLocaleString('pt-BR') }) + '\n'); } catch {}
   avisarCelular(tipo, titulo, texto);
+  avisarDiscord(titulo, texto, tipo === 'capturado' ? 0x4ade80 : tipo === 'escapou' ? 0xf87171 : 0xf3cf6b);
   if (!CFG.avisoWindows) return;
   try {
     if (process.platform === 'darwin') {
@@ -2741,7 +2968,7 @@ function bossesPainel(e) {
 }
 function configPainel() {
   const ip = CFG.painelRede && S.painelNaRede ? Object.values(networkInterfaces()).flat().find((i) => i && i.family === 'IPv4' && !i.internal)?.address : null;
-  return { ntfy: !!CFG.ntfyTopico, rede: !!S.painelNaRede, url: ip ? `http://${ip}:${CFG.painelPorta}` : null };
+  return { ntfy: !!CFG.ntfyTopico, discord: !!CFG.discordWebhook, discordHora: CFG.discordRelatorioHora, rede: !!S.painelNaRede, url: ip ? `http://${ip}:${CFG.painelPorta}` : null };
 }
 function extrasPainel(e) {
   const dex = Object.values(e.pokedex ?? {});
@@ -2756,7 +2983,7 @@ function extrasPainel(e) {
     chocadeira: e.chocadeira ? { total: e.chocadeira.total ?? 0, ovos: (e.chocadeira.ovos ?? []).length } : null,
     casa: e.casa ? { emUso: (e.casa.lista ?? []).length, max: e.casa.maxEmUso ?? 0 } : null,
     bicicleta: !!e.bicicleta?.equipada,
-    pokedex: { capturadas: dex.filter((d) => d.c > 0).length, vistas: dex.length, total: [...ESPECIES.keys()].filter((id) => id <= 1025).length || null, abates: dex.reduce((t, d) => t + (d.k ?? 0), 0) },
+    pokedex: { capturadas: dex.filter((d) => d.c > 0).length, vistas: dex.length, total: [...ESPECIES.keys()].filter((id) => id <= 1025).length || null, abates: dex.reduce((t, d) => t + (d.k ?? 0), 0), modo: (() => { try { return dexPainel(); } catch { return null; } })() },
     tentativas: S.tentativas ?? 0,
     patrimonio: (() => { try { return patrimonio(e); } catch { return null; } })(),
     gemasMes: (() => { try { return gemasPorMes(); } catch { return null; } })(),
@@ -2854,6 +3081,46 @@ function dadosHunts() {
     pendente: S.huntPendente ? { slug: S.huntPendente.slug, nome: S.hunts.find((h) => h.slug === S.huntPendente.slug)?.nome ?? S.huntPendente.slug } : null,
     nivelTreinador: lv, ativoNome: pk?.nome ?? null, ativoNivel: pk?.level ?? null,
     teto, regioesAtivas: regioesAtivas(), hunts,
+  };
+}
+function dadosMelhoresHunts() {
+  const e = S.eu ?? {};
+  const lv = e.level ?? 1;
+  const pk = S.pokemons.get(e.activeId);
+  const tetoPk = pk?.level ? pk.level + CFG.huntAcimaPokemon : Infinity;
+  const teto = Math.min(lv - CFG.margemNivel, tetoPk);
+  const regs = regioesAtivas();
+  const M = medicoes();
+  const chaveA = areaChave(regs);
+  const liberadas = S.hunts.filter((h) => regs.includes(h.area) && h.nivel <= teto);
+  const maxNv = Math.max(1, ...liberadas.map((h) => h.nivel));
+  const pontuadas = liberadas.map((h) => {
+    const tipoNota = pk && S.tabelaTipos && ESPECIES.size ? +notaDaHunt(h, pk).toFixed(2) : 1;
+    const valorShiny = RADAR.hist ? Math.round(valorDaHunt(h)) : null;
+    const med = M[`${chaveA}:${h.nivel}`];
+    const xphMed = med && med.seg >= 120 ? Math.round((med.xp / med.seg) * 3600) : null;
+    const ourohMed = med && med.ouroSeg >= 120 ? Math.round((med.ouro / med.ouroSeg) * 3600) : null;
+    // Pontuação composta: prioriza degraus de topo seguros, vantagem de tipo e XP/h medido real
+    const fatorNv = h.nivel / maxNv;
+    const score = fatorNv * 50 + Math.min(8, tipoNota) * 5 + (xphMed ? Math.log10(Math.max(1, xphMed)) * 3 : 0) + (valorShiny ? Math.min(10, valorShiny / 500) : 0);
+    return { slug: h.slug, nome: h.nome, area: h.area, nivel: h.nivel, tipoNota, valorShiny, xphMed, ourohMed, atual: h.slug === e.huntSlug, score: +score.toFixed(1) };
+  }).sort((a, b) => b.score - a.score || b.nivel - a.nivel);
+
+  // Próximo degrau logo acima do nível atual (mostra o próximo marco de progressão!)
+  const acima = S.hunts.filter((h) => h.area !== 'outland' && h.nivel > lv).sort((a, b) => a.nivel - b.nivel);
+  let proximoDegrau = null;
+  if (acima.length) {
+    const proxNv = acima[0].nivel;
+    const opcoes = acima.filter((h) => h.nivel === proxNv).map((h) => ({
+      slug: h.slug, nome: h.nome, area: h.area, nivel: h.nivel,
+      tipoNota: pk && S.tabelaTipos && ESPECIES.size ? +notaDaHunt(h, pk).toFixed(2) : 1,
+    })).sort((a, b) => b.tipoNota - a.tipoNota);
+    proximoDegrau = { nivel: proxNv, faltamNiveis: proxNv - lv, melhores: opcoes.slice(0, 3) };
+  }
+  return {
+    ativo: pk ? { nome: pk.nome, nivel: pk.level, tipos: pk.tipos ?? [] } : null,
+    nivelTreinador: lv, teto, atual: e.huntSlug ?? null,
+    top: pontuadas.slice(0, 8), proximoDegrau,
   };
 }
 function dadosLoja() {
@@ -3030,6 +3297,8 @@ const CFG_EDITAVEIS = [
   { k: 'bosses', env: 'BOSSES', tipo: 'bool' },
   { k: 'raid', env: 'RAID', tipo: 'bool' },
   { k: 'topCatch', env: 'TOP_CATCH', tipo: 'bool' },
+  { k: 'pokedex', env: 'POKEDEX', tipo: 'bool' },
+  { k: 'pokedexMaxMin', env: 'POKEDEX_MAX_MIN', tipo: 'int', min: 5, max: 240 },
 ];
 function lerCfgEditavel() {
   const out = {};
@@ -3166,10 +3435,13 @@ function aceitarPonteWs(req, socket) {
       case 'ponte.ping': ponte.enviar({ t: 'ponte.pong', em: Date.now() }); break;
       case 'ponte.ws.open':
         S.ponteWsAberta = true;
+        if (S.offDesde != null) { S.stats.offMs = (S.stats.offMs ?? 0) + Math.max(0, Date.now() - S.offDesde); S.offDesde = null; }
+        hidratarSnapshotPonte();
         log('ponte navegador: WebSocket do jogo aberto (sessão única compartilhada ativa!)');
         break;
       case 'ponte.ws.close':
         S.ponteWsAberta = false; S.welcome = false;
+        S.offDesde ??= Date.now();
         log(`ponte navegador: WebSocket do jogo fechou (${m.code ?? '?'})`);
         break;
       case 'ponte.in': {
@@ -3177,6 +3449,8 @@ function aceitarPonteWs(req, socket) {
         if (gm == null && typeof m.raw === 'string') { try { gm = JSON.parse(m.raw); } catch { return; } }
         if (!gm || typeof gm !== 'object') return;
         S.ponteWsAberta = true;
+        if (!S.welcome && gm.t !== 'welcome') hidratarSnapshotPonte();
+        if (S.offDesde != null && gm.t !== 'welcome') { S.stats.offMs = (S.stats.offMs ?? 0) + Math.max(0, Date.now() - S.offDesde); S.offDesde = null; }
         try { aoMensagem(gm); } catch (e) { logErro(`ponte mensagem ${gm?.t ?? '?'}`, e); }
         break;
       }
@@ -3223,6 +3497,7 @@ function aceitarPonteWs(req, socket) {
     S.ponte = null;
     S.ponteWsAberta = false;
     S.welcome = false;
+    S.offDesde ??= Date.now();
     if (S.ponteTimers) { clearInterval(S.ponteTimers.loop); clearInterval(S.ponteTimers.capt); clearInterval(S.ponteTimers.rel); S.ponteTimers = null; }
     if (ponte.substituida || S.parar || S.pausado) return;
     log('ponte navegador fechada — aguardando 6 s para reassumir em modo 24h');
@@ -3257,13 +3532,23 @@ async function iniciarPainel() {
         if (req.headers.authorization) falhas.set(ip, { n: (f && Date.now() < f.ate ? f.n : 0) + 1, ate: Date.now() + 600_000 });
         res.writeHead(401, { 'www-authenticate': 'Basic realm="PokeIdle", charset="UTF-8"' }); return res.end('senha');
       }
-      if (req.method !== 'GET' || !['/', '/estado', '/eventos', '/sprite', '/icones', '/mapa', '/jogo/depot', '/jogo/pokedex', '/jogo/hunts', '/jogo/chat', '/jogo/loja', '/bot/config'].includes(rota)) { res.writeHead(403); return res.end('pela rede o painel é só leitura'); }
+      if (req.method !== 'GET' || !['/', '/estado', '/eventos', '/sprite', '/icones', '/mapa', '/jogo/depot', '/jogo/pokedex', '/jogo/hunts', '/jogo/melhores-hunts', '/jogo/chat', '/jogo/loja', '/bot/config'].includes(rota)) { res.writeHead(403); return res.end('pela rede o painel é só leitura'); }
     }
     if (rota === '/jogo/depot' && req.method === 'GET') { res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); return res.end(JSON.stringify(dadosDepot())); }
     if (rota === '/jogo/pokedex' && req.method === 'GET') { res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); return res.end(JSON.stringify(dadosPokedex())); }
     if (rota === '/jogo/hunts' && req.method === 'GET') { res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); return res.end(JSON.stringify(dadosHunts())); }
+    if (rota === '/jogo/melhores-hunts' && req.method === 'GET') { res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); return res.end(JSON.stringify(dadosMelhoresHunts())); }
     if (rota === '/jogo/chat' && req.method === 'GET') { res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); return res.end(JSON.stringify({ mensagens: S.chat.slice(-100) })); }
     if (rota === '/jogo/loja' && req.method === 'GET') { res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); return res.end(JSON.stringify(dadosLoja())); }
+    if (rota === '/teste-relatorio' && req.method === 'POST') {
+      if (!daqui(ip) || req.headers['x-painel'] !== '1' || !origemLocal(req.headers.origin)) { res.writeHead(403); return res.end('só pelo painel deste PC'); }
+      const rel = montarRelatorioDiario();
+      avisarDiscord(rel.titulo, rel.descricao, 0x4ade80, rel.campos).then((enviado) => {
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: true, enviadoDiscord: enviado, relatorio: rel }));
+      });
+      return;
+    }
     if (rota === '/bot/config' && req.method === 'GET') { res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); return res.end(JSON.stringify(lerCfgEditavel())); }
     if (rota === '/bot/config' && req.method === 'POST') {
       if (!daqui(ip) || req.headers['x-painel'] !== '1' || !origemLocal(req.headers.origin) || !/json/.test(req.headers['content-type'] ?? '')) { res.writeHead(403); return res.end('só pelo painel deste PC'); }

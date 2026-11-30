@@ -725,6 +725,36 @@
   }
   .cfg-chk { display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer; }
   .cfg-foot { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-top:12px; }
+  /* Ranking Melhores Hunts + Modal Ficha/Radar IVs */
+  .mh-lista { display:flex; flex-direction:column; gap:7px; }
+  .mh-item {
+    display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;
+    padding:9px 11px; border-radius:var(--r-tile); background:var(--tile); border:1px solid var(--border);
+  }
+  .mh-item.atual { border-color:var(--a); background:var(--a-soft); }
+  .mh-prox {
+    margin-top:10px; padding:9px 12px; border-radius:var(--r-tile);
+    background:var(--a-soft); border:1px solid var(--a-ring); font-size:12.5px;
+  }
+  #equipe li { cursor:pointer; transition:background .12s; border-radius:6px; padding-left:6px; padding-right:6px; }
+  #equipe li:hover { background:var(--tile-hover); }
+  .pk-modal-bg {
+    position:fixed; inset:0; z-index:95; background:rgba(6,5,12,.72); backdrop-filter:blur(4px);
+    display:flex; align-items:center; justify-content:center; padding:16px;
+  }
+  .pk-modal {
+    width:100%; max-width:560px; max-height:90vh; overflow-y:auto;
+    background:var(--card); border:1px solid var(--border); border-radius:var(--r-card);
+    padding:18px; box-shadow:0 20px 60px rgba(0,0,0,.55);
+  }
+  .pk-modal-h { display:flex; align-items:center; justify-content:space-between; gap:10px; padding-bottom:10px; border-bottom:1px solid var(--div); }
+  .pk-radar-wrap { display:grid; grid-template-columns:190px minmax(0,1fr); gap:14px; align-items:center; margin:14px 0; }
+  .pk-radar-wrap svg { width:190px; height:190px; display:block; margin:0 auto; }
+  .pk-stats-list { display:flex; flex-direction:column; gap:6px; font-size:12.5px; }
+  .pk-st-row { display:flex; justify-content:space-between; border-bottom:1px solid var(--div); padding-bottom:4px; }
+  html.t-classico .mh-item { background:var(--creme); border:2px solid #ddd3b4; }
+  html.t-classico .pk-modal { background:var(--papel); border:4px solid var(--ink); box-shadow:inset 0 0 0 3px var(--papel), inset 0 0 0 6px var(--moldura), 8px 8px 0 rgba(56,56,72,.35); }
+  @media (max-width:560px) { .pk-radar-wrap { grid-template-columns:1fr; } }
   @media (max-width:1120px) {
     .dash-kpis-6, .dash-ind-grid, .cfg-grid { grid-template-columns:repeat(2, minmax(0, 1fr)); }
   }
@@ -1052,6 +1082,15 @@
                 <button type="button" class="btn sm ghost" data-ir="ajustes" data-sub="config">Configurar bot →</button>
               </h2>
               <div class="dash-ind-grid" id="d-indicativos"></div>
+            </section>
+
+            <section class="card">
+              <h2>
+                <span>🎯 Melhores Hunts agora <span class="mini fraco" style="font-weight:400" id="mh-sub"></span></span>
+                <button type="button" class="btn sm ghost" id="mh-reload">Atualizar</button>
+              </h2>
+              <div class="mh-lista" id="mh-lista"><div class="mini fraco">Calculando melhores hunts…</div></div>
+              <div class="mh-prox" id="mh-prox" hidden></div>
             </section>
           </div>
         </div>
@@ -1393,6 +1432,8 @@
                   <label class="cfg-chk"><input type="checkbox" name="bosses"> <span>Bosses automáticos</span></label>
                   <label class="cfg-chk"><input type="checkbox" name="raid"> <span>Inscrever na Raid semanal</span></label>
                   <label class="cfg-chk"><input type="checkbox" name="topCatch"> <span>Rota Top Catch semanal</span></label>
+                  <label class="cfg-chk"><input type="checkbox" name="pokedex"> <span>Completar Pokédex (hunt por hunt)</span></label>
+                  <label class="cfg-row"><span>Minutos por espécie</span><input type="number" name="pokedexMaxMin" min="5" max="240" step="5"></label>
                 </div>
               </div>
               <div class="cfg-foot">
@@ -1436,6 +1477,15 @@
               </section>
 
               <section class="card">
+                <h2>Discord & Relatório Diário <span class="chip" id="aj-discord">—</span></h2>
+                <div class="mini" id="aj-discord-t">Configure <code>DISCORD_WEBHOOK</code> e <code>DISCORD_RELATORIO_HORA</code> no <code>.env</code> para receber alertas de shiny, drops raros e resumo diário automático no Discord.</div>
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px">
+                  <button type="button" class="btn sm" id="aj-relatorio">Testar / ver relatório diário</button>
+                  <span class="mini" id="aj-relatorio-r"></span>
+                </div>
+              </section>
+
+              <section class="card">
                 <h2>Painel no celular <span class="chip" id="aj-rede">—</span></h2>
                 <div id="aj-rede-t"></div>
               </section>
@@ -1458,6 +1508,10 @@
       </div>
     </main>
   </div>
+</div>
+
+<div class="pk-modal-bg" id="pk-modal-bg" hidden>
+  <div class="pk-modal" id="pk-modal" role="dialog" aria-modal="true"></div>
 </div>
 
 <div class="shiny-faixa" id="alerta" hidden>
@@ -1835,14 +1889,14 @@ async function atualizar() {
 
   $('m-sh').textContent = n(ac.shinyCapturados ?? 0);
   $('m-sh-s').textContent = 'Shinies vistos, capturados ou que escaparam aparecem aqui e nos avisos.';
-  $('eq-meta').textContent = `${s.equipe.length} na equipe`;
+  $('eq-meta').textContent = `${s.equipe.length} na equipe · clique p/ ficha & IVs`;
 
   lista($('equipe'), s.equipe.map((p) => linhaHp({
     nome: `${p.shiny ? '✨ ' : ''}${esc(p.nome)} Nv ${n(p.nv)}`,
     extra: `P${p.p} · Q${p.q} · N${p.nota ?? '—'}`,
     hp: p.hp, mhp: p.mhp,
     classes: `${p.ativo ? 'ativo' : ''} ${p.shiny ? 'shiny' : ''} ${p.hp <= 0 ? 'caido' : ''}`,
-  })), 'equipe vazia');
+  }).replace('<li ', `<li data-pk-id="${esc(p.id)}" `)), 'equipe vazia');
 
   $('shinyacum').innerHTML = [
     `<span class="chip ${ac.shinyEscapou ? 'shiny' : ''}">escaparam <b>${n(ac.shinyEscapou ?? 0)}</b></span>`,
@@ -1898,6 +1952,13 @@ function mostrarDashboardExtra(s) {
     ajP.className = s.modoConexao === 'navegador' ? 'chip on' : 'chip';
     ajP.textContent = s.modoConexao === 'navegador' ? 'Conectada à aba' : 'Aguardando aba (bot em 24h)';
   }
+  const ajD = $('aj-discord');
+  if (ajD) {
+    const cfgP = s.extras?.config ?? {};
+    ajD.className = cfgP.discord ? 'chip on' : 'chip';
+    ajD.textContent = cfgP.discord ? `Ativo (relatório às ${cfgP.discordHora ?? 23}h)` : 'Desligado';
+  }
+  atualizarMelhoresHunts(false);
 
   // Faixa de pausa seletiva
   const man = s.manual ?? {};
@@ -1963,6 +2024,14 @@ async function liberarManual(parte) {
 if ($('d-manual-tudo')) $('d-manual-tudo').onclick = () => liberarManual('tudo');
 
 // ---- Configurações do Bot ao vivo (GET/POST /bot/config) ----
+// modo Completar Pokédex: alvo atual, tempo na hunt e quantas espécies ainda faltam ao alcance
+function dexModoHtml(m) {
+  if (!m) return '';
+  const est = m.ativo ? (m.alvo ? `caçando <b>${esc(m.alvo.nome)}</b>` : 'escolhendo o alvo') : 'pausado';
+  return `<div class="mini" style="margin-top:10px">Completar Pokédex: ${est}</div>` +
+    (m.alvo ? kv('Hunt do alvo', `${esc(m.alvo.hunt ?? '—')}${m.alvo.nivel != null ? ' · nível ' + n(m.alvo.nivel) : ''} · ${n(m.alvo.min)} / ${n(m.maxMin)} min`) : '') +
+    kv('Faltam ao alcance', m.faltam != null ? n(m.faltam) : '—') + kv('Capturados pelo modo', n(m.capturados)) + (m.pulados ? kv('Pulados (24 h)', n(m.pulados)) : '');
+}
 async function carregarBotConfig() {
   const f = $('cfg-form'); if (!f) return;
   try {
@@ -1980,7 +2049,7 @@ const CFG_PERFIL_IDEAL = {
   somenteLer: false, modoCaptura: 'vip', margemNivel: 0, huntAcimaPokemon: 20, hpLimiar: 0.6,
   gerirEquipe: true, equipeMax: 5, timeForte: false, evoluir: true,
   autoVenda: true, colecaoNotaMin: 3.5, prey: true, pvp: true,
-  sacrificio: true, bosses: true, raid: true, topCatch: false,
+  sacrificio: true, bosses: true, raid: true, topCatch: false, pokedex: false,
 };
 if ($('cfg-ideal')) {
   $('cfg-ideal').onclick = async () => {
@@ -2006,10 +2075,10 @@ if ($('cfg-form')) {
     e.preventDefault();
     const f = e.currentTarget, msg = $('cfg-msg');
     const body = { salvarEnv: !!$('cfg-salvar-env')?.checked };
-    for (const k of ['somenteLer', 'gerirEquipe', 'timeForte', 'evoluir', 'autoVenda', 'prey', 'pvp', 'sacrificio', 'bosses', 'raid', 'topCatch']) {
+    for (const k of ['somenteLer', 'gerirEquipe', 'timeForte', 'evoluir', 'autoVenda', 'prey', 'pvp', 'sacrificio', 'bosses', 'raid', 'topCatch', 'pokedex']) {
       if (f.elements[k]) body[k] = f.elements[k].checked;
     }
-    for (const k of ['margemNivel', 'huntAcimaPokemon', 'equipeMax', 'colecaoNotaMin']) {
+    for (const k of ['margemNivel', 'huntAcimaPokemon', 'equipeMax', 'colecaoNotaMin', 'pokedexMaxMin']) {
       if (f.elements[k]) body[k] = Number(f.elements[k].value);
     }
     if (f.elements.modoCaptura) body.modoCaptura = f.elements.modoCaptura.value;
@@ -2026,6 +2095,150 @@ if ($('cfg-form')) {
     }
   });
   carregarBotConfig();
+}
+
+// ---- Ranking "Melhores Hunts agora" ----
+let ultMh = 0;
+async function atualizarMelhoresHunts(forcar) {
+  if (!forcar && Date.now() - ultMh < 30_000) return;
+  ultMh = Date.now();
+  const el = $('mh-lista'); if (!el) return;
+  try {
+    const d = await (await fetch('/jogo/melhores-hunts')).json();
+    if ($('mh-sub')) $('mh-sub').textContent = d.ativo ? `para ${d.ativo.nome} Nv ${n(d.ativo.nivel)} (teto Nv ${n(d.teto)})` : '';
+    el.innerHTML = (d.top ?? []).slice(0, 5).map((h, i) => `
+      <div class="mh-item ${h.atual ? 'atual' : ''}">
+        <div>
+          <b>#${i + 1} ${esc(h.nome)}</b> <span class="mini">Nv ${n(h.nivel)} · ${esc(h.area?.toUpperCase() ?? '')}</span>
+          <div class="chips" style="margin-top:4px">
+            <span class="chip ${h.tipoNota >= 4 ? 'on' : h.tipoNota < 1 ? 'bad' : ''}">Tipo ${h.tipoNota}×</span>
+            ${h.xphMed ? `<span class="chip accent">${c(h.xphMed)} XP/h medido</span>` : ''}
+            ${h.ourohMed ? `<span class="chip">${c(h.ourohMed)} ouro/h</span>` : ''}
+            ${h.valorShiny ? `<span class="chip shiny">Shiny ~${n(h.valorShiny)} 💎</span>` : ''}
+          </div>
+        </div>
+        <button type="button" class="btn sm ${h.atual ? '' : 'pri'}" data-mh-slug="${esc(h.slug)}" ${h.atual ? 'disabled' : ''}>${h.atual ? 'Hunt atual' : 'Ir p/ hunt'}</button>
+      </div>
+    `).join('') || '<div class="mini fraco">Sem hunts liberadas carregadas ainda.</div>';
+    el.querySelectorAll('[data-mh-slug]').forEach((b) => {
+      b.onclick = async () => {
+        b.disabled = true;
+        await fetch('/jogo/acao', { method: 'POST', headers: { 'content-type': 'application/json', 'x-painel': '1' }, body: JSON.stringify({ acao: 'hunt.select', slug: b.dataset.mhSlug }) });
+        atualizar(); atualizarMelhoresHunts(true);
+      };
+    });
+    const px = $('mh-prox');
+    if (px) {
+      if (d.proximoDegrau) {
+        const ms = d.proximoDegrau.melhores.map((m) => `<b>${esc(m.nome)}</b> (${m.tipoNota}×)`).join(', ');
+        px.hidden = false;
+        px.innerHTML = `⚡ <b>Próximo degrau (Nv ${n(d.proximoDegrau.nivel)}):</b> faltam <b>${n(d.proximoDegrau.faltamNiveis)}</b> níveis — destaque: ${ms}`;
+      } else px.hidden = true;
+    }
+  } catch {}
+}
+if ($('mh-reload')) $('mh-reload').onclick = () => atualizarMelhoresHunts(true);
+
+// ---- Teste / preview do relatório diário (Discord) ----
+if ($('aj-relatorio')) {
+  $('aj-relatorio').onclick = async () => {
+    const out = $('aj-relatorio-r'); out.textContent = 'Gerando…';
+    try {
+      const r = await fetch('/teste-relatorio', { method: 'POST', headers: { 'x-painel': '1' } });
+      const j = await r.json();
+      if (!r.ok || !j.ok) throw new Error('HTTP ' + r.status);
+      out.textContent = j.enviadoDiscord
+        ? 'Relatório enviado no Discord!'
+        : `Preview pronto (Discord desligado no .env): ${(j.relatorio?.campos ?? []).slice(0, 3).map((x) => `${x.name}: ${x.value}`).join(' · ')}`;
+    } catch (e) { out.textContent = 'Erro: ' + e.message; }
+  };
+}
+
+// ---- Ficha do Pokémon com Radar SVG de IVs + Copiar Prompt p/ IA ----
+function montarRadarSvg(ivs) {
+  const eixos = [['hp', 'HP'], ['atk', 'Atk'], ['def', 'Def'], ['spAtk', 'SpA'], ['spDef', 'SpD'], ['speed', 'Vel']];
+  const cx = 95, cy = 95, R = 64;
+  const pt = (i, frac) => {
+    const ang = -Math.PI / 2 + (i * 2 * Math.PI) / 6;
+    return [cx + Math.cos(ang) * R * frac, cy + Math.sin(ang) * R * frac];
+  };
+  const grade = [0.33, 0.66, 1].map((f) =>
+    `<polygon points="${eixos.map((_, i) => pt(i, f).map((v) => v.toFixed(1)).join(',')).join(' ')}" fill="none" stroke="var(--border)" stroke-width="1"/>`
+  ).join('');
+  const raios = eixos.map(([, lbl], i) => {
+    const [x2, y2] = pt(i, 1), [lx, ly] = pt(i, 1.24);
+    return `<line x1="${cx}" y1="${cy}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="var(--border)"/>`
+      + `<text x="${lx.toFixed(1)}" y="${(ly + 3).toFixed(1)}" text-anchor="middle" font-size="10" fill="var(--sub)">${lbl}</text>`;
+  }).join('');
+  const poly = eixos.map(([k], i) => {
+    const v = Number(ivs?.[k] ?? ivs?.[k.toLowerCase()] ?? 0);
+    return pt(i, Math.max(0.08, Math.min(1, v / 31))).map((x) => x.toFixed(1)).join(',');
+  }).join(' ');
+  return `<svg viewBox="0 0 190 190" aria-label="Radar de IVs">${grade}${raios}<polygon points="${poly}" fill="var(--a-soft)" stroke="var(--a)" stroke-width="2.2"/></svg>`;
+}
+function promptIaPokemon(p) {
+  const ivs = p.ivs ?? {}, st = p.stats ?? {};
+  const ivTot = ['hp','atk','def','spAtk','spDef','speed'].reduce((t, k) => t + (Number(ivs[k] ?? ivs[k.toLowerCase()]) || 0), 0);
+  return [
+    `Avalie este Pokémon no PokeIdle (preço justo em Gemas, se vale investir/refinar ou trocar, e melhores hunts/TMs):`,
+    `- Espécie: ${p.shiny ? 'Shiny ' : ''}${p.nome} (${(p.tipos ?? []).join('/') || '—'})`,
+    `- Nível: ${p.level} | Poder: ${p.poder} | Potência: P${p.potencia ?? '?'} | Qualidade: ${p.quality ?? '?'} | Nota: ${p.nota ?? '?'}`,
+    `- IVs (total ${ivTot}/186): HP ${ivs.hp ?? '?'} · Atk ${ivs.atk ?? '?'} · Def ${ivs.def ?? '?'} · SpAtk ${ivs.spAtk ?? '?'} · SpDef ${ivs.spDef ?? '?'} · Speed ${ivs.speed ?? '?'}`,
+    `- Stats: HP ${st.hp ?? p.maxHp ?? '?'} · Atk ${st.atk ?? '?'} · Def ${st.def ?? '?'} · SpAtk ${st.spAtk ?? '?'} · SpDef ${st.spDef ?? '?'} · Speed ${st.speed ?? '?'}`,
+    `- Refino: +${p.refinoTotal ?? 0} | TM Elemental: ${p.tmElemental ?? 'nenhuma'} | TM AoE: ${p.tmAoe ?? 'nenhuma'} | Item: ${p.heldItemNome ?? 'nenhum'}`,
+    `- Contexto da conta: Treinador Nv ${ultimoEstado?.nivel ?? '?'}, hunt atual ${ultimoEstado?.hunt?.nome ?? '—'} (Nv ${ultimoEstado?.hunt?.nivel ?? '?'}).`,
+  ].join('\n');
+}
+async function abrirFichaPokemon(pkId) {
+  try {
+    const dep = await (await fetch('/jogo/depot')).json();
+    const p = (dep.pokemons ?? []).find((x) => String(x.id) === String(pkId));
+    if (!p) return;
+    const ivs = p.ivs ?? {}, st = p.stats ?? {};
+    const linhas = [['hp','HP'],['atk','Ataque'],['def','Defesa'],['spAtk','Atq. Esp.'],['spDef','Def. Esp.'],['speed','Velocidade']].map(([k, lbl]) => {
+      const iv = ivs[k] ?? ivs[k.toLowerCase()]; const v = st[k] ?? st[k.toLowerCase()];
+      return `<div class="pk-st-row"><span>${lbl}</span><b>${v != null ? n(v) : '—'} <span class="fraco">(IV ${iv ?? '—'}/31)</span></b></div>`;
+    }).join('');
+    const el = $('pk-modal');
+    el.innerHTML = `
+      <div class="pk-modal-h">
+        <div>
+          <h2 style="margin:0">${p.shiny ? '✨ ' : ''}${esc(p.nome)} <span class="mini">Nv ${n(p.level)}</span></h2>
+          <div class="mini">${(p.tipos ?? []).join(' / ')} · Poder <b>${n(p.poder)}</b> · P${p.potencia ?? '?'} · Q${p.quality ?? '—'} · Nota <b>${p.nota ?? '—'}</b></div>
+        </div>
+        <button type="button" class="btn sm ghost" id="pk-m-fechar">✕</button>
+      </div>
+      <div class="pk-radar-wrap">
+        ${montarRadarSvg(ivs)}
+        <div class="pk-stats-list">${linhas}</div>
+      </div>
+      <div class="chips" style="margin-bottom:12px">
+        ${p.refinoTotal ? `<span class="chip">Refino +${n(p.refinoTotal)}</span>` : ''}
+        ${p.tmElemental ? `<span class="chip accent">TM Elem: ${esc(p.tmElemental)}</span>` : ''}
+        ${p.tmAoe ? `<span class="chip accent">TM AoE: ${esc(p.tmAoe)}</span>` : ''}
+        ${p.heldItemNome ? `<span class="chip">Item: ${esc(p.heldItemNome)}</span>` : ''}
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <button type="button" class="btn pri sm" id="pk-m-copiar">📋 Copiar ficha p/ IA</button>
+        <span class="mini" id="pk-m-msg"></span>
+      </div>
+    `;
+    $('pk-modal-bg').hidden = false;
+    $('pk-m-fechar').onclick = () => { $('pk-modal-bg').hidden = true; };
+    $('pk-m-copiar').onclick = async () => {
+      try { await navigator.clipboard.writeText(promptIaPokemon(p)); $('pk-m-msg').textContent = 'Ficha copiada! Cole no ChatGPT / Claude / Gemini.'; }
+      catch { $('pk-m-msg').textContent = 'Não foi possível copiar automaticamente.'; }
+    };
+  } catch {}
+}
+if ($('equipe')) {
+  $('equipe').addEventListener('click', (e) => {
+    const li = e.target.closest('li[data-pk-id]');
+    if (li) abrirFichaPokemon(li.dataset.pkId);
+  });
+}
+if ($('pk-modal-bg')) {
+  $('pk-modal-bg').addEventListener('click', (e) => { if (e.target.id === 'pk-modal-bg') $('pk-modal-bg').hidden = true; });
 }
 
 // ---- sniper ----
@@ -2205,7 +2418,7 @@ function mostrarExtras(s) {
 
   const dx = x.pokedex;
   $('dex').innerHTML = dx ? `<div style="display:flex;align-items:baseline;gap:8px"><span class="big">${n(dx.capturadas)}</span><span class="mini">capturadas${dx.total ? ' de ' + n(dx.total) : ''}</span></div>
-    <div class="bar" style="margin:10px 0 6px"><i style="width:${dx.total ? Math.min(100, 100 * dx.capturadas / dx.total) : 0}%"></i></div>${kv('Espécies vistas', n(dx.vistas))}${kv('Pokémon derrotados', n(dx.abates))}` : '<span class="vazio">sem dados</span>';
+    <div class="bar" style="margin:10px 0 6px"><i style="width:${dx.total ? Math.min(100, 100 * dx.capturadas / dx.total) : 0}%"></i></div>${kv('Espécies vistas', n(dx.vistas))}${kv('Pokémon derrotados', n(dx.abates))}${dexModoHtml(dx.modo)}` : '<span class="vazio">sem dados</span>';
 
   $('saude').innerHTML = kv('Conexão', s.pausado ? 'pausado pelo painel' : s.conectado ? 'estável' : 'reconectando', `color:${s.pausado ? 'var(--warn)' : s.conectado ? 'var(--ok)' : 'var(--bad)'}`) + kv('Tempo de sessão', fmtMin(s.minutos)) + kv('Reconexões', n(x.tentativas ?? 0)) + kv('Modo', s.somenteLer ? 'só leitura' : 'farm automático') +
     '<div class="mini" style="margin-top:10px">Use o botão Pausar bot no topo antes de abrir o jogo no navegador para liberar a sessão sem derrubar o painel.</div>';

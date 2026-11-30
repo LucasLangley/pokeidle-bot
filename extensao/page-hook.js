@@ -9,6 +9,7 @@
   const OrigWS = window.WebSocket;
   let wsJogo = null;
   let enviandoDoBot = false;
+  let ultimoWelcomeRaw = null;
 
   const avisar = (tipo, payload = {}) => {
     try { window.postMessage({ ns: NS, dir: 'page->ext', tipo, ...payload }, window.location.origin); } catch {}
@@ -44,6 +45,7 @@
       });
       ws.addEventListener('message', (ev) => {
         if (typeof ev.data === 'string') {
+          if (ev.data.includes('"t":"welcome"')) ultimoWelcomeRaw = ev.data;
           avisar('ws.in', { raw: ev.data });
         }
       });
@@ -75,7 +77,10 @@
         enviandoDoBot = false;
       }
     } else if (d.tipo === 'ws.status') {
-      if (wsJogo && wsJogo.readyState === OrigWS.OPEN) avisar('ws.open', {});
+      if (wsJogo && wsJogo.readyState === OrigWS.OPEN) {
+        avisar('ws.open', {});
+        if (ultimoWelcomeRaw) avisar('ws.in', { raw: ultimoWelcomeRaw });
+      }
     }
   });
 })();
