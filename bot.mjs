@@ -3609,11 +3609,19 @@ async function iniciarPainel() {
   const lerEst = (arq) => { try { return readFileSync(join(AQUI, arq), 'utf8'); } catch (e) { return null; } };
   const falhas = new Map(); // ip → { n, ate }
   const daqui = (ip) => ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
-  const origemLocal = (org) => !org || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(org) || /^chrome-extension:\/\/[a-z]{32}$/.test(org);
+  const origemLocal = (org) => !org || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(org) || /^chrome-extension:\/\/[a-z]{32}$/.test(org) || /^moz-extension:\/\/[0-9a-f-]{36}$/i.test(org);
   const confere = (cab) => { const m = /^Basic (.+)$/.exec(cab ?? ''); if (!m) return false; const dado = Buffer.from(Buffer.from(m[1], 'base64').toString().replace(/^[^:]*:/, '')), certo = Buffer.from(CFG.painelSenha); return dado.length === certo.length && timingSafeEqual(dado, certo); };
   const srv = createServer((req, res) => {
     const ip = req.socket.remoteAddress ?? '';
     const rota = new URL(req.url, 'http://x').pathname;
+    if (daqui(ip) && req.headers.origin && origemLocal(req.headers.origin)) {
+      res.setHeader('access-control-allow-origin', req.headers.origin);
+      res.setHeader('vary', 'Origin');
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, { 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': 'content-type, x-painel', 'access-control-max-age': '600' });
+        return res.end();
+      }
+    }
     if (!daqui(ip)) {
       const f = falhas.get(ip);
       if (f && f.n >= 10 && Date.now() < f.ate) { res.writeHead(429); return res.end('muitas tentativas; espere 10 minutos'); }

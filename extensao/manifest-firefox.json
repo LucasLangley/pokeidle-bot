@@ -1,0 +1,31 @@
+{
+  "manifest_version": 2,
+  "name": "PokeIdle Bot — Ponte Local",
+  "version": "1.0.1",
+  "description": "Compartilha a sessão única do pokeidle.io/app com o seu bot local (127.0.0.1:8787) com HUD de métricas, pausa seletiva e ajustes ao vivo.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "pokeidle-bot-ponte@local",
+      "strict_min_version": "115.0"
+    }
+  },
+  "permissions": [
+    "https://pokeidle.io/*",
+    "https://*.pokeidle.io/*",
+    "http://127.0.0.1:8787/*",
+    "http://localhost:8787/*"
+  ],
+  "background": {
+    "scripts": ["background.js"],
+    "persistent": true
+  },
+  "web_accessible_resources": ["page-hook.js"],
+  "content_scripts": [
+    {
+      "matches": ["https://pokeidle.io/app*", "https://*.pokeidle.io/app*"],
+      "js": ["inject-main.js", "content.js"],
+      "css": ["hud.css"],
+      "run_at": "document_start"
+    }
+  ]
+}
