@@ -411,7 +411,15 @@ function degrauMedido(candsIn, lv, regioes) {
   const valida = (n) => { const m = M[`${area}:${n}`]; return medValida(m, lv) && (!eco || (m.ouroSeg ?? 0) >= CFG.medirMin * 60); };
   const sem = cands.find((n) => !valida(n));
   if (sem != null) return sem; // explora (o mais alto primeiro, pela ordem)
-  const metrica = (n) => { const m = M[`${area}:${n}`]; return eco ? m.ouro / m.ouroSeg : m.xp / m.seg; };
+  const temLucro = cands.some((n) => { const m = M[`${area}:${n}`]; return (m?.ouroSeg ?? 0) >= 60 && (m.ouro / m.ouroSeg) > 0; });
+  const metrica = (n) => {
+    const m = M[`${area}:${n}`];
+    if (eco) return m.ouro / m.ouroSeg;
+    const xps = m.xp / m.seg;
+    // penaliza hunt que queima poção e dá prejuízo líquido de ouro (ex.: Breloom 700 vs Grovyle 650)
+    const prejuizo = temLucro && (m.ouroSeg ?? 0) >= 60 && (m.ouro / m.ouroSeg) < 0;
+    return prejuizo ? xps * 0.82 : xps;
+  };
   let melhor = [...cands].sort((a, b) => metrica(b) - metrica(a))[0];
   // histerese: medições quase iguais (25/11: 1,86 bi × 1,86 bi XP/h) faziam trocar 850 ↔ 1000 a cada 2 min;
   // só sai do degrau atual se o outro render HUNT_HISTERESE a mais e depois de HUNT_PERMANENCIA_MIN nele
@@ -512,8 +520,8 @@ function huntAlvo() {
   const base = elegiveis.length ? elegiveis : niveis;
   const idx = Math.min(recuos, base.length - 1);
   let nivel = base[idx];
-  // em economia compara 4 degraus (os de baixo apanham menos e gastam menos poção); normal, os 2 de cima
-  const nCands = modoEconomia() ? 4 : 2;
+  // em economia compara 4 degraus; normal, os 3 de cima (evita pular um degrau 8× muito melhor logo abaixo)
+  const nCands = modoEconomia() ? 4 : 3;
   if (CFG.huntMedir && !CFG.huntFixa) nivel = degrauMedido(base.slice(idx, idx + nCands), lv, regioes) ?? nivel;
   const opcoes = S.hunts.filter((h) => h.nivel === nivel && regioes.includes(h.area));
   // fica na hunt atual se ela já é desse degrau; senão, a de mais spawns (empate: a primeira)
@@ -611,11 +619,11 @@ function tentarTrocaPendente() {
 function comprar(kind, id, qty, preco) {
   const agora = Date.now();
   if (agora < (S.loja.pausadoAte ?? 0)) return false;
-  if (S.loja.aguardando && agora - S.loja.desde < 15_000) return false;
+  if (S.loja.aguardando && agora - S.loja.desde < 8_000) return false;
   const ouro = S.eu?.gold ?? 0;
   const disponivel = Math.max(0, ouro - (CFG.ouroPiso ?? 0));
   const max = Math.floor((Math.min(disponivel, ouro * CFG.gastoMaxFracao)) / preco);
-  const q = Math.min(qty, max);
+  const q = Math.min(Math.min(qty, 999), max);
   if (q <= 0) return false;
   S.loja.aguardando = true;
   S.loja.desde = agora;
@@ -637,40 +645,59 @@ function pocaoCerta(mhp) {
 }
 function cuidarDoEstoque() {
   const agora = Date.now();
-  if (agora - S.ultimaCompra < 30_000 || agora < (S.loja.pausadoAte ?? 0) || !S.eu) return;
-  if (S.loja.aguardando && agora - S.loja.desde < 15_000) return;
+  if (agora < (S.loja.pausadoAte ?? 0) || !S.eu) return;
+  if (S.loja.aguardando && agora - S.loja.desde < 8_000) return;
+  const ult = (S.loja.ultCat ??= { bola: 0, pocao: 0, revive: 0 });
   const items = S.eu.items ?? {};
   const balls = S.eu.balls ?? {};
   const mhp = ativo()?.maxHp ?? 100;
   const pocao = pocaoCerta(mhp);
   const totalPocoes = POCOES.reduce((s, p) => s + (items[p.id] ?? 0), 0);
-  // Histerese (inspirada no poke-mngr): entra em modo "enchendo" abaixo do mínimo e completa até 2× o mínimo
-  if (totalPocoes < CFG.minPocoes) S.loja.enchendo.pocao = true;
-  else if (totalPocoes >= 2 * CFG.minPocoes) S.loja.enchendo.pocao = false;
-  if (S.loja.enchendo.pocao && totalPocoes < 2 * CFG.minPocoes) {
-    if (comprar('item', pocao.id, 2 * CFG.minPocoes - totalPocoes, pocao.preco)) { S.ultimaCompra = agora; return; }
-  }
   const revives = (items[205] ?? 0) + (items[206] ?? 0);
-  if (revives < CFG.minRevives) S.loja.enchendo.revive = true;
-  else if (revives >= 2 * CFG.minRevives) S.loja.enchendo.revive = false;
-  if (S.loja.enchendo.revive && revives < 2 * CFG.minRevives) {
-    if (comprar('item', REVIVE.id, 2 * CFG.minRevives - revives, REVIVE.preco)) { S.ultimaCompra = agora; return; }
-  }
-  if (CFG.modoCaptura !== 'nao') {
-    const totalBolas = Object.values(balls).reduce((s, n) => s + n, 0);
-    // melhor bola compravel cujo caixa cobre ~30 min de arremessos (~630 bolas); o servidor aceita ~1 a cada 3 s
-    const ouro = S.eu.gold ?? 0;
-    const alvo = S.bolas.filter((b) => b.compravel && b.priceGold > 0 && ouro >= b.priceGold * 630).sort((x, y) => y.catchRate - x.catchRate)[0] ?? S.bolas.find((b) => b.id === 1);
-    const temAlvo = balls[alvo?.id] ?? 0;
-    if (temAlvo < CFG.minBolas) S.loja.enchendo.bola = true;
-    else if (temAlvo >= 2 * CFG.minBolas) S.loja.enchendo.bola = false;
-    if (S.loja.enchendo.bola && alvo?.priceGold && temAlvo < 2 * CFG.minBolas) {
-      if (comprar('ball', alvo.id, 2 * CFG.minBolas - temAlvo, alvo.priceGold)) { S.ultimaCompra = agora; return; }
+  const totalBolas = Object.values(balls).reduce((s, n) => s + n, 0);
+  const ouro = S.eu.gold ?? 0;
+  const bolaAlvo = S.bolas.filter((b) => b.compravel && b.priceGold > 0 && ouro >= b.priceGold * 630).sort((x, y) => y.catchRate - x.catchRate)[0] ?? S.bolas.find((b) => b.id === 1);
+  const temAlvo = balls[bolaAlvo?.id] ?? 0;
+
+  // Compra até 3× o mínimo de uma vez (inspirado no PokeIdle-Tools), com cooldown independente por categoria
+  // e prioridade máxima para qualquer categoria zerada (nunca mais uma categoria trava a outra!)
+  const tentarBola = () => {
+    if (CFG.modoCaptura === 'nao') return false;
+    if (agora - ult.bola < (totalBolas === 0 ? 12_000 : 45_000)) return false;
+    const meta = Math.max(CFG.minBolas * 3, 250);
+    if (bolaAlvo?.priceGold && temAlvo < CFG.minBolas) {
+      if (comprar('ball', bolaAlvo.id, meta - temAlvo, bolaAlvo.priceGold)) { ult.bola = agora; return true; }
     } else if (totalBolas < CFG.minBolas) {
       const poke = S.bolas.find((b) => b.id === 1);
-      if (poke?.priceGold && comprar('ball', 1, 2 * CFG.minBolas - totalBolas, poke.priceGold)) { S.ultimaCompra = agora; return; }
+      if (poke?.priceGold && comprar('ball', 1, meta - totalBolas, poke.priceGold)) { ult.bola = agora; return true; }
     }
-  }
+    return false;
+  };
+  const tentarPocao = () => {
+    if (agora - ult.pocao < (totalPocoes === 0 ? 12_000 : 45_000)) return false;
+    const meta = Math.max(CFG.minPocoes * 3, 180);
+    if (totalPocoes < CFG.minPocoes) {
+      if (comprar('item', pocao.id, meta - totalPocoes, pocao.preco)) { ult.pocao = agora; return true; }
+    }
+    return false;
+  };
+  const tentarRevive = () => {
+    if (agora - ult.revive < (revives === 0 ? 15_000 : 60_000)) return false;
+    const meta = Math.max(CFG.minRevives * 3, 30);
+    if (revives < CFG.minRevives) {
+      if (comprar('item', REVIVE.id, meta - revives, REVIVE.preco)) { ult.revive = agora; return true; }
+    }
+    return false;
+  };
+
+  // Emergência primeiro: se alguma categoria zerou, atende imediatamente
+  if (totalBolas === 0 && tentarBola()) return;
+  if (totalPocoes === 0 && tentarPocao()) return;
+  if (revives === 0 && tentarRevive()) return;
+  // Reposição normal (uma compra por ciclo, mas cada categoria tem seu próprio cooldown de 45s — sem starvation)
+  if (tentarBola()) return;
+  if (tentarPocao()) return;
+  tentarRevive();
 }
 
 function melhorBola(shiny = false) {
@@ -908,26 +935,55 @@ function cuidarDosPrecos() {
   if (!S.eu || COLETA || Date.now() - (S.ultimoPrecos ?? 0) < 30 * 60_000) return;
   S.ultimoPrecos = Date.now(); enviar({ t: 'market.medias' });
 }
+function cambioOuroPorOrb(P) {
+  // quantos de ouro valem 1 Gema (Orb): mediana dos itens líquidos nas duas moedas (exclui itens baratos onde Orbs só refletem transferência/piso)
+  const razoes = Object.values(P?.medias ?? {})
+    .filter((x) => x.orb?.media >= 5 && x.orb.unidades >= 50 && x.gold?.media >= 10_000_000 && x.gold.unidades >= 10)
+    .map((x) => x.gold.media / x.orb.media);
+  return mediana(razoes) ?? 5_000_000;
+}
+function precoRealItemOrb(id, P, ouroPorOrb) {
+  const m = P?.medias?.[id]; if (!m) return null;
+  const g = m.gold, o = m.orb, res = S.mkVivo?.resumo?.[id];
+  const temGold = g?.media > 0 && g.unidades >= 10;
+  const temOrb = o?.media > 0 && o.unidades >= 10;
+  const tetoVitrine = (res?.minOrb > 0 && (res.unidades ?? 0) >= 50) ? res.minOrb * 1.5 : Infinity;
+  if (temGold) {
+    const viaOuro = g.media / ouroPorOrb;
+    // Se o item é vendido majoritariamente em Ouro (ex.: pedras comuns de 20k-100k ouro), a média em Orbs fica
+    // distorcida por transferências de Gemas ou piso mínimo de 2 Orbs — o valor real é viaOuro!
+    if (!temOrb || o.media > viaOuro * 2.5 || (g.unidades > o.unidades * 5 && viaOuro < 5)) {
+      return { orb: viaOuro, moeda: 'gold', precoGold: Math.round(g.media), vendas: g.unidades };
+    }
+    return { orb: Math.min(o.media, viaOuro * 1.25, tetoVitrine), moeda: 'orb', precoGold: Math.round(g.media), vendas: o.unidades };
+  }
+  if (temOrb) return { orb: Math.min(o.media, tetoVitrine), moeda: 'orb', precoGold: null, vendas: o.unidades };
+  return null;
+}
 function patrimonio(e) {
   const P = S.precos; if (!P) return null;
-  const orbDe = (id) => { const o = P.medias[id]?.orb; return o?.media > 0 && o.unidades >= 10 ? o : null; };
-  // quantos de ouro valem 1 Orb: mediana dos itens vendidos nas duas moedas (com preço em Orbs alto o bastante para não ser arredondamento)
-  const razoes = Object.values(P.medias).filter((x) => x.orb?.media >= 50 && x.orb.unidades >= 50 && x.gold?.media > 0).map((x) => x.gold.media / x.orb.media);
-  const ouroPorOrb = mediana(razoes) ?? 4_800_000;
+  const ouroPorOrb = cambioOuroPorOrb(P);
   const nomes = Object.fromEntries([...ITEM_POR_NOME].map(([n, id]) => [id, n]));
+  const consumiveis = new Set([...POCOES.map((p) => String(p.id)), String(REVIVE.id)]);
   const itens = [], semPreco = [];
+  let itensBruto = 0, itensOuro = 0;
   for (const [id, q] of Object.entries(e.items ?? {})) {
-    if (!(q > 0)) continue;
-    const o = orbDe(id);
-    if (!o) { if (P.medias[id]) semPreco.push(nomes[id] ?? id); continue; }
-    itens.push({ id: Number(id), nome: nomes[id] ?? `item ${id}`, qtd: q, preco: o.media, vendas: o.unidades, total: q * o.media });
+    if (!(q > 0) || consumiveis.has(String(id))) continue;
+    const pr = precoRealItemOrb(id, P, ouroPorOrb);
+    if (!pr) { if (P.medias[id]) semPreco.push(nomes[id] ?? id); continue; }
+    const totOrb = q * pr.orb;
+    const totGold = pr.precoGold ? Math.round(q * pr.precoGold) : null;
+    itensBruto += totOrb;
+    if (totGold) itensOuro += totGold;
+    itens.push({ id: Number(id), nome: nomes[id] ?? `item ${id}`, qtd: q, moeda: pr.moeda, preco: +pr.orb.toFixed(3), precoGold: pr.precoGold, vendas: pr.vendas, total: +totOrb.toFixed(2), totalGold: totGold });
   }
   itens.sort((a, b) => b.total - a.total);
   const shinies = [...S.pokemons.values()].filter((p) => p.shiny).map((p) => { const r = precoShiny(p.nome); return r.sugerido ? { nome: p.nome, nv: p.level, bruto: r.sugerido, liquido: r.liquido } : null; }).filter(Boolean).sort((a, b) => b.bruto - a.bruto);
   const gemas = Number(e.orbs) || 0, ouro = e.gold ?? 0, ouroOrb = ouro / ouroPorOrb;
-  const itensBruto = itens.reduce((t, i) => t + i.total, 0), shBruto = shinies.reduce((t, s) => t + s.bruto, 0), shLiq = shinies.reduce((t, s) => t + s.liquido, 0);
+  const shBruto = shinies.reduce((t, s) => t + s.bruto, 0), shLiq = shinies.reduce((t, s) => t + s.liquido, 0);
   const bruto = gemas + itensBruto + shBruto + ouroOrb, liquido = gemas + itensBruto * 0.85 + shLiq + ouroOrb;
-  return { em: P.em, dias: P.dias, ouroPorOrb: Math.round(ouroPorOrb), gemas, ouro, ouroOrb: Math.round(ouroOrb), itens: itens.slice(0, 12), outrosItens: Math.max(0, itens.length - 12), semPreco, shinies: shinies.slice(0, 8), nShinies: shinies.length,
+  return { em: P.em, dias: P.dias, ouroPorOrb: Math.round(ouroPorOrb), gemas, ouro, ouroOrb: +ouroOrb.toFixed(1), itensOrb: +itensBruto.toFixed(1), itensOuro: Math.round(itensOuro),
+    itens: itens.slice(0, 12), outrosItens: Math.max(0, itens.length - 12), semPreco, shinies: shinies.slice(0, 8), nShinies: shinies.length,
     bruto: Math.round(bruto), liquido: Math.round(liquido), usd: +(liquido * 0.009).toFixed(2), usdBruto: +(bruto * 0.009).toFixed(2) };
 }
 function aoMercadoVivo(m) {
@@ -2935,15 +2991,19 @@ function instantaneo() {
 // gemas que os drops dos últimos 7 dias renderiam por mês, ao preço médio do Mercado e já sem a taxa (teto)
 function gemasPorMes() {
   const P = S.precos; if (!P) return null;
+  const ouroPorOrb = cambioOuroPorOrb(P);
   const dias = Object.entries(ACUM.dias ?? {}).sort(([a], [b]) => b.localeCompare(a)).slice(0, 7);
   let total = 0, seg = 0;
   for (const [, d] of dias) {
     seg += d.segundosOnline ?? 0;
-    for (const [nome, q] of Object.entries(d.drops ?? {})) { const o = P.medias[ITEM_POR_NOME.get(nome)]?.orb; if (o?.media > 0 && o.unidades >= 10) total += q * o.media; }
+    for (const [nome, q] of Object.entries(d.drops ?? {})) {
+      const pr = precoRealItemOrb(ITEM_POR_NOME.get(nome), P, ouroPorOrb);
+      if (pr?.orb > 0) total += q * pr.orb;
+    }
   }
   if (seg < 3600) return null;
   const mes = total * 0.85 / seg * 30 * 86400;
-  return { mes: Math.round(mes), usd: +(mes * 0.009).toFixed(2), horas: Math.round(seg / 3600), dias: dias.length };
+  return { mes: +(mes < 100 ? mes.toFixed(1) : Math.round(mes)), ouroMes: Math.round(mes * ouroPorOrb), usd: +(mes * 0.009).toFixed(2), horas: Math.round(seg / 3600), dias: dias.length, amostraCurta: seg < 24 * 3600 };
 }
 // bosses lendários (copiado de shared/bosses-lendarios.mjs do jogo): trio da maior região liberada
 const BOSS_REGIOES = [
@@ -2999,6 +3059,31 @@ function nomeItemDe(id) {
   for (const [nome, iid] of ITEM_POR_NOME) if (iid === id) return nome;
   return `Item ${id}`;
 }
+function precificarPokemon(p) {
+  try {
+    snCarregarVendas();
+    const vendas = snVendasShiny();
+    const ficha = { nome: p.nome, shiny: !!p.shiny, potencia: p.potencia ?? 1, tmAoe: !!p.tmAoe, level: p.level ?? 1, nota: p.nota ?? 3 };
+    if (p.shiny && vendas.length) {
+      const r = REGUA.referencia(ficha, vendas, Date.now(), snCfgRegua());
+      if (r?.ref > 0) {
+        const justo = Math.round(r.ref);
+        return { rapido: Math.max(2, Math.round(justo * 0.82)), justo, esperar: Math.round(justo * 1.18), n: r.n ?? 0, base: 'vendas reais (14d)' };
+      }
+      const sh = precoShiny(p.nome);
+      if (sh?.sugerido) return { rapido: Math.max(2, Math.round(sh.sugerido * 0.85)), justo: sh.sugerido, esperar: Math.round(sh.sugerido * 1.15), n: sh.vendas ?? 0, base: sh.base ?? 'Radar 14d' };
+    }
+    // Não-shiny: busca vendas parecidas no histórico carregado
+    const parecidas = [...SN.vendas.values()].filter((l) => l.ficha && l.ficha.nome === p.nome && !!l.ficha.shiny === !!p.shiny && Math.abs((l.ficha.nota ?? 0) - (p.nota ?? 0)) <= 0.4).map((l) => l.bruto).sort((a, b) => a - b);
+    if (parecidas.length >= 3) {
+      const q25 = parecidas[Math.floor(parecidas.length * 0.25)];
+      const q50 = parecidas[Math.floor(parecidas.length * 0.5)];
+      const q75 = parecidas[Math.floor(parecidas.length * 0.75)];
+      return { rapido: Math.round(q25), justo: Math.round(q50), esperar: Math.round(q75), n: parecidas.length, base: `${parecidas.length} vendas parecidas` };
+    }
+  } catch {}
+  return null;
+}
 function dadosDepot() {
   const e = S.eu ?? {};
   const travados = new Set(e.automation?.pokemonTravado ?? []);
@@ -3022,6 +3107,7 @@ function dadosDepot() {
       rarity: esp?.rarity ?? null, bst: esp?.bst ?? null,
       evolvesToId: esp?.evolvesToId ?? null, evolvesToNome: evo?.nome ?? null, evolveLevel: esp?.evolveLevel ?? null,
       evoRamificadas: ram, caughtAt: p.caughtAt ?? null, caughtBy: p.caughtBy ?? null,
+      precoEst: precificarPokemon(p),
     };
   }).sort((a, b) => (b.ativo - a.ativo) || ((b.slot != null) - (a.slot != null)) || ((a.slot ?? 99) - (b.slot ?? 99)) || (b.poder - a.poder));
   return {
@@ -3098,11 +3184,14 @@ function dadosMelhoresHunts() {
     const tipoNota = pk && S.tabelaTipos && ESPECIES.size ? +notaDaHunt(h, pk).toFixed(2) : 1;
     const valorShiny = RADAR.hist ? Math.round(valorDaHunt(h)) : null;
     const med = M[`${chaveA}:${h.nivel}`];
-    const xphMed = med && med.seg >= 120 ? Math.round((med.xp / med.seg) * 3600) : null;
-    const ourohMed = med && med.ouroSeg >= 120 ? Math.round((med.ouro / med.ouroSeg) * 3600) : null;
-    // Pontuação composta: prioriza degraus de topo seguros, vantagem de tipo e XP/h medido real
+    const medRecente = !!(med && med.seg >= 120 && (lv - (med.lv ?? 0)) <= 45);
+    const xphMed = medRecente ? Math.round((med.xp / med.seg) * 3600) : null;
+    const ourohMed = medRecente && med.ouroSeg >= 120 ? Math.round((med.ouro / med.ouroSeg) * 3600) : null;
+    // Pontuação honesta: só usa medição recente; penaliza hunt com prejuízo de ouro; prioriza degraus de topo + tipo 8×
     const fatorNv = h.nivel / maxNv;
-    const score = fatorNv * 50 + Math.min(8, tipoNota) * 5 + (xphMed ? Math.log10(Math.max(1, xphMed)) * 3 : 0) + (valorShiny ? Math.min(10, valorShiny / 500) : 0);
+    const penOuro = ourohMed != null && ourohMed < 0 ? -16 : ourohMed != null && ourohMed > 0 ? 5 : 0;
+    const bonusXp = xphMed ? Math.min(28, (xphMed / 1e7) * 3.2) : 0;
+    const score = fatorNv * 46 + Math.min(8, tipoNota) * 5.5 + bonusXp + penOuro + (valorShiny ? Math.min(10, valorShiny / 700) : 0);
     return { slug: h.slug, nome: h.nome, area: h.area, nivel: h.nivel, tipoNota, valorShiny, xphMed, ourohMed, atual: h.slug === e.huntSlug, score: +score.toFixed(1) };
   }).sort((a, b) => b.score - a.score || b.nivel - a.nivel);
 
