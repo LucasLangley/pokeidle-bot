@@ -29,7 +29,15 @@ const AQUI = dirname(fileURLToPath(import.meta.url));
 function carregarEnv() {
   const p = join(AQUI, '.env');
   if (!existsSync(p)) return;
-  for (const linha of readFileSync(p, 'utf8').split(/\r?\n/)) {
+  let bruto = readFileSync(p, 'utf8');
+  // Repara automaticamente .env corrompido por \r solto (bug antigo de regex em arquivos CRLF do Windows)
+  if (/\r(?!\n)/.test(bruto)) {
+    const eol = bruto.includes('\r\n') ? '\r\n' : '\n';
+    const reparado = bruto.replace(/\r\n|\r/g, '\n');
+    bruto = eol === '\r\n' ? reparado.replace(/\n/g, '\r\n') : reparado;
+    try { writeFileSync(p, bruto); } catch {}
+  }
+  for (const linha of bruto.split(/\r\n|\n|\r/)) {
     const m = linha.match(/^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(.*?)\s*$/);
     if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
   }
@@ -1091,11 +1099,8 @@ function snMudar(pedido) {
   }
   if (erros.length) return { ok: false, erros };
   if (mudou.length) {
-    try { // grava no .env para valer depois de reiniciar (sem ler nem mostrar os outros valores)
-      const p = join(AQUI, '.env'); let txt = existsSync(p) ? readFileSync(p, 'utf8') : '';
-      for (const par of mudou) { const [chave] = par.split('='); const re = new RegExp(`^${chave}=.*$`, 'm'); txt = re.test(txt) ? txt.replace(re, par) : `${txt.replace(/\s*$/, '')}\n${par}\n`; }
-      writeFileSync(p, txt);
-    } catch (e) { log('sniper de pokemon: mudei, mas não consegui gravar no .env:', e.message); }
+    const pares = mudou.map((par) => { const i = par.indexOf('='); return [par.slice(0, i), par.slice(i + 1)]; });
+    gravarEnvPatch(pares, { criar: true });
     log(`sniper de pokemon: ajustes pelo painel → ${mudou.join(', ')}`);
     if (mudou.some((m) => m.startsWith('SNIPER_PK='))) snEvento('modo', `modo agora: ${CFG.sniperPk === '1' ? 'COMPRANDO' : CFG.sniperPk === 'observar' ? 'só observando' : 'desligado'}`);
   }
@@ -1908,19 +1913,22 @@ const PERFIL_ENV_MAP = {
   vdReserva: ['VD_RESERVA', (v) => String(v)],
 };
 
-function gravarEnvPatch(pares) {
+function gravarEnvPatch(pares, { criar = false } = {}) {
   if (!pares?.length) return false;
   try {
     const p = join(AQUI, '.env');
-    if (!existsSync(p)) return false;
-    const orig = readFileSync(p, 'utf8');
-    let txt = orig;
+    const existe = existsSync(p);
+    if (!existe && !criar) return false;
+    const orig = existe ? readFileSync(p, 'utf8') : '';
+    const eol = orig.includes('\r\n') ? '\r\n' : '\n';
+    let txt = orig.replace(/\r\n|\r/g, '\n');
     for (const [k, v] of pares) {
-      const re = new RegExp(`^\\s*${k}=.*$`, 'm');
-      txt = re.test(txt) ? txt.replace(re, `${k}=${v}`) : `${txt.trimEnd()}\n${k}=${v}\n`;
+      const re = new RegExp(`^[ \\t]*${k}[ \\t]*=[^\\n]*$`, 'm');
+      txt = re.test(txt) ? txt.replace(re, () => `${k}=${v}`) : `${txt.trimEnd()}${txt.trim() ? '\n' : ''}${k}=${v}\n`;
     }
-    if (txt === orig) return false;
-    writeFileSync(p, txt);
+    const finalTxt = eol === '\r\n' ? txt.replace(/\n/g, '\r\n') : txt;
+    if (existe && finalTxt === orig) return false;
+    writeFileSync(p, finalTxt);
     return true;
   } catch (e) {
     log('falha ao gravar .env:', e.message);
@@ -3189,12 +3197,9 @@ function coletarMercado(motivo = 'manual') {
 }
 
 function salvarToken(token) {
-  try {
-    const p = join(AQUI, '.env');
-    const txt = readFileSync(p, 'utf8');
-    writeFileSync(p, /^POKEIDLE_TOKEN=.*$/m.test(txt) ? txt.replace(/^POKEIDLE_TOKEN=.*$/m, `POKEIDLE_TOKEN=${token}`) : `${txt}\nPOKEIDLE_TOKEN=${token}\n`);
+  if (gravarEnvPatch([['POKEIDLE_TOKEN', token]], { criar: true })) {
     log('token renovado pelo servidor e salvo no .env');
-  } catch (e) { log('token renovado, mas não consegui salvar no .env:', e.message); }
+  }
 }
 
 // ---------- painel ao vivo (só em 127.0.0.1) ----------
