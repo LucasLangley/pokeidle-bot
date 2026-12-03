@@ -45,6 +45,7 @@ const CFG = {
   dispositivo: env('POKEIDLE_DISPOSITIVO') || randomUUID(),
   host: env('POKEIDLE_HOST', 'pokeidle.io'),
   somenteLer: bool('SOMENTE_LER', '0'),     // 1 = conecta, loga estado e decisões, não envia ações
+  autoPerfil: bool('AUTO_PERFIL', '1'),     // 1 = modo progressivo automático: ajusta parâmetros conforme nível, ouro, equipe e mortes
   // vip (padrão): só o Auto-Catch do servidor, que é benefício VIP; o bot não lança bola sozinho.
   // sempre | time | rajada: o bot lança (uma tentativa por corpo vale; o resto o servidor ignora). 0: nunca.
   modoCaptura: (() => { const v = String(env('CAPTURAR', 'vip')).toLowerCase(); return /^(0|nao|não|false|off)$/.test(v) ? 'nao' : ['rajada', 'sempre', 'time'].includes(v) ? v : 'vip'; })(),
@@ -245,6 +246,10 @@ const S = {
   ultimaCura: 0,
   parar: false,
   tentativas: 0,
+  perfilAuto: null,
+  perfilManual: new Set(),
+  perfilLog: null,
+  perfilUltEm: 0,
   stats: { inicio: Date.now(), xp0: null, nivel0: null, ouro0: null, abates: 0, capturas: 0, bolas: 0, desmaios: 0 },
 };
 
@@ -1849,9 +1854,141 @@ function logErro(onde, e) {
 }
 process.on('uncaughtException', (e) => logErro('não tratado', e));
 process.on('unhandledRejection', (e) => logErro('promessa', e));
+// ---------- Perfil Progressivo Automático (AUTO_PERFIL=1) ----------
+// Analisa o estado vivo da conta (nível do treinador, nível do Pokémon ativo, ouro, VIP, equipe e desmaios)
+// e ajusta automaticamente os parâmetros ideais para cada fase — do Nv 1 ao Endgame — sem precisar editar o .env.
+function calcularPerfilProgressivo(e) {
+  const lv = Number(e?.level ?? 1);
+  const ouro = Number(e?.gold ?? 0);
+  const vip = !!e?.loja?.vip;
+  const pkAtivo = S.pokemons.get(e?.activeId) ?? null;
+  const agora = Date.now();
+  const mortes10m = (S.mortes ?? []).filter((t) => agora - t < 10 * 60_000).length;
+
+  let fase, ajustes;
+  if (lv < 100) {
+    fase = { id: 'inicio', nome: 'Início', faixa: 'Nv 1–99', foco: 'Subir nível rápido e sobreviver sem travar compras', proximoNivel: 100 };
+    ajustes = {
+      huntMedir: false, medirMin: 6, medirValidadeNiveis: 10, huntPermanenciaMin: 10,
+      ouroPiso: 0, minPocoes: 25, minRevives: 5, minBolas: 50, gastoMaxFracao: 0.50,
+      hpLimiar: 0.65, huntAcimaPokemon: 15, mortesParaRecuar: 2,
+      pedraPrecoMax: 100_000, pedraFracaoMax: 0.50,
+    };
+  } else if (lv < 200) {
+    fase = { id: 'crescimento', nome: 'Crescimento', faixa: 'Nv 100–199', foco: 'Acelerar até Orre, Outland e montar equipe 5/5', proximoNivel: 200 };
+    ajustes = {
+      huntMedir: false, medirMin: 8, medirValidadeNiveis: 10, huntPermanenciaMin: 12,
+      ouroPiso: 0, minPocoes: 45, minRevives: 8, minBolas: 80, gastoMaxFracao: 0.45,
+      hpLimiar: 0.60, huntAcimaPokemon: 20, mortesParaRecuar: 3,
+      pedraPrecoMax: 200_000, pedraFracaoMax: 0.55,
+    };
+  } else if (lv < 500) {
+    fase = { id: 'intermediario', nome: 'Intermediário', faixa: 'Nv 200–499', foco: 'Medir XP/h entre degraus e evoluir equipe', proximoNivel: 500 };
+    ajustes = {
+      huntMedir: true, medirMin: 8, medirValidadeNiveis: 10, huntPermanenciaMin: 12,
+      ouroPiso: 100_000, minPocoes: 60, minRevives: 10, minBolas: 100, gastoMaxFracao: 0.40,
+      hpLimiar: 0.60, huntAcimaPokemon: 20, mortesParaRecuar: 3,
+      pedraPrecoMax: 300_000, pedraFracaoMax: 0.60,
+    };
+  } else if (lv < 2000) {
+    fase = { id: 'avancado', nome: 'Orre / Avançado', faixa: 'Nv 500–1.999', foco: 'Máximo XP/h e ouro/h sem desperdiçar re-testes', proximoNivel: 2000 };
+    ajustes = {
+      huntMedir: true, medirMin: 10, medirValidadeNiveis: 20, huntPermanenciaMin: 15,
+      ouroPiso: 200_000, minPocoes: 80, minRevives: 15, minBolas: 120, gastoMaxFracao: 0.40,
+      hpLimiar: 0.60, huntAcimaPokemon: 20, mortesParaRecuar: 3,
+      pedraPrecoMax: 300_000, pedraFracaoMax: 0.60, vdMinimo: true,
+    };
+  } else {
+    fase = { id: 'endgame', nome: 'Endgame', faixa: 'Nv 2.000+', foco: 'Farm em alta escala, estabilidade longa e Bosses', proximoNivel: null };
+    ajustes = {
+      huntMedir: true, medirMin: 10, medirValidadeNiveis: 30, huntPermanenciaMin: 20,
+      ouroPiso: 500_000, minPocoes: 120, minRevives: 25, minBolas: 200, gastoMaxFracao: 0.35,
+      hpLimiar: 0.60, huntAcimaPokemon: 25, mortesParaRecuar: 3,
+      pedraPrecoMax: 500_000, pedraFracaoMax: 0.60, vdMinimo: true,
+    };
+  }
+
+  const regrasAtivas = [`${fase.nome} (${fase.faixa})`];
+
+  // Adaptações dinâmicas pelos status em tempo real
+  if (ouro < 50_000) {
+    ajustes.minPocoes = Math.min(ajustes.minPocoes, 20);
+    ajustes.minRevives = Math.min(ajustes.minRevives, 3);
+    ajustes.minBolas = Math.min(ajustes.minBolas, 30);
+    ajustes.gastoMaxFracao = Math.max(ajustes.gastoMaxFracao, 0.55);
+    regrasAtivas.push('Caixa baixo (< 50k ouro): compras leves de sobrevivência');
+  }
+  if (mortes10m >= 2) {
+    ajustes.hpLimiar = Math.max(ajustes.hpLimiar, 0.72);
+    ajustes.huntAcimaPokemon = Math.max(5, ajustes.huntAcimaPokemon - 5);
+    regrasAtivas.push(`Proteção ativa (${mortes10m} desmaios/10m): poção em 72% e hunt mais segura`);
+  }
+  if (pkAtivo?.level && lv - pkAtivo.level >= 40) {
+    ajustes.huntAcimaPokemon = Math.min(ajustes.huntAcimaPokemon, 18);
+    regrasAtivas.push(`Ativo Nv ${pkAtivo.level} atrás do treinador (Nv ${lv}): teto guiado pelo Pokémon`);
+  }
+
+  // Diagnóstico inteligente (dicas de evolução da conta exibidas no painel)
+  const dicas = [];
+  if (!vip && CFG.modoCaptura === 'vip') {
+    dicas.push('Conta sem VIP com Captura=VIP (nenhuma bola lançada; mude Captura para Time em Configurações se quiser capturar)');
+  }
+  if (lv >= 200 && pkAtivo && !pkAtivo.tmAoe) {
+    dicas.push(`${pkAtivo.nome} sem TM AoE (maior salto de XP/h disponível)`);
+  }
+  if (lv >= 200 && pkAtivo && !pkAtivo.heldItemId) {
+    dicas.push(`${pkAtivo.nome} sem Held Item equipado`);
+  }
+  if ((e?.casa?.maxEmUso ?? 0) > 0 && (e?.casa?.lista ?? []).length === 0) {
+    dicas.push(`Casa vazia (0/${e.casa.maxEmUso} vagas)`);
+  }
+  const eqLen = equipe().length;
+  if (eqLen > 0 && eqLen < (S.maxEquipe ?? 5)) {
+    dicas.push(`Equipe incompleta (${eqLen}/${S.maxEquipe ?? 5})`);
+  }
+
+  return {
+    ativo: CFG.autoPerfil,
+    fase: { ...fase, faltamNiveis: fase.proximoNivel ? Math.max(0, fase.proximoNivel - lv) : 0 },
+    ajustes,
+    regrasAtivas,
+    dicas,
+    manuais: [...(S.perfilManual ?? [])],
+  };
+}
+
+function cuidarDoPerfilProgressivo(forcar = false) {
+  if (!S.eu) return;
+  const agora = Date.now();
+  if (!forcar && agora - (S.perfilUltEm ?? 0) < 25_000 && S.perfilAuto) return;
+  S.perfilUltEm = agora;
+  const p = calcularPerfilProgressivo(S.eu);
+  S.perfilAuto = p;
+  if (!CFG.autoPerfil) return;
+
+  const mudancas = [];
+  for (const [k, v] of Object.entries(p.ajustes)) {
+    if (S.perfilManual?.has(k)) continue;
+    if (CFG[k] !== v) {
+      CFG[k] = v;
+      mudancas.push(`${k}=${v}`);
+    }
+  }
+  const chave = `${p.fase.id}|${p.regrasAtivas.join('|')}`;
+  if (S.perfilLog !== chave || mudancas.length) {
+    S.perfilLog = chave;
+    if (mudancas.length) {
+      log(`perfil progressivo [${p.fase.nome} · ${p.fase.faixa}]: ${mudancas.join(', ')}`);
+    } else {
+      log(`perfil progressivo ativo: ${p.fase.nome} (${p.fase.faixa}) — ${p.fase.foco}`);
+    }
+  }
+}
+
 function tique() {
   if (!S.welcome || !S.eu) return;
   const rodar = (nome, f) => { try { f(); } catch (e) { logErro(nome, e); } };
+  rodar('perfil progressivo', cuidarDoPerfilProgressivo);
   rodar('lives', vigiarLives);
   rodar('rotina', cuidarDaRotina);
   rodar('bosses', cuidarDosBosses);
@@ -3055,6 +3192,7 @@ function extrasPainel(e) {
     bosses: (() => { try { return bossesPainel(e); } catch { return null; } })(),
     avisos: (ACUM.avisos ?? []).slice(0, 20),
     bolaPreco: Object.fromEntries((S.bolas ?? []).map((b) => [b.id, b.priceGold])),
+    perfilAuto: S.perfilAuto ?? (S.eu ? calcularPerfilProgressivo(S.eu) : null),
     config: configPainel(),
   };
 }
@@ -3374,6 +3512,7 @@ function executarAcaoJogo(body) {
 
 // ---------- Configurações editáveis em tempo real (sem reiniciar, sem expor segredos) ----------
 const CFG_EDITAVEIS = [
+  { k: 'autoPerfil', env: 'AUTO_PERFIL', tipo: 'bool' },
   { k: 'somenteLer', env: 'SOMENTE_LER', tipo: 'bool' },
   { k: 'modoCaptura', env: 'CAPTURAR', tipo: 'enum', valores: ['vip', 'sempre', 'time', 'rajada', 'nao'] },
   { k: 'margemNivel', env: 'MARGEM_NIVEL', tipo: 'int', min: 0, max: 100 },
@@ -3423,8 +3562,15 @@ function aplicarCfgEditavel(body) {
       CFG[c.k] = val;
       mudancas.push(`${c.k}=${val}`);
       envPatch.push([c.env, c.tipo === 'bool' ? (val ? '1' : '0') : String(val)]);
+      if (c.k === 'autoPerfil') {
+        if (val) S.perfilManual?.clear();
+      } else if (CFG.autoPerfil && ['hpLimiar', 'huntAcimaPokemon'].includes(c.k)) {
+        S.perfilManual?.add(c.k);
+      }
     }
   }
+  if (body.reaplicarPerfil && CFG.autoPerfil) S.perfilManual?.clear();
+  if (S.eu) cuidarDoPerfilProgressivo(true);
   if (body.salvarEnv && envPatch.length) {
     try {
       const p = join(AQUI, '.env');

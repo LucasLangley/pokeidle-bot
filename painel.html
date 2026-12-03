@@ -1044,6 +1044,7 @@
       <span class="top-sep" aria-hidden="true"></span>
       <span class="disp top-nick" id="h-nick">—</span>
       <span class="chip accent" id="h-vip" hidden></span>
+      <button type="button" class="chip on" id="h-fase" data-ir="ajustes" data-sub="config" hidden style="cursor:pointer" title="Perfil Progressivo Automático — clique para ver os ajustes da sua fase"></button>
       <span class="esp"></span>
       <div class="top-res" aria-label="Resumo rápido de recursos">
         <span class="top-pill ouro" title="Ouro"><img id="ti-ouro" alt=""><b id="t-ouro">—</b></span>
@@ -1597,10 +1598,12 @@
                 <button type="button" class="btn sm ghost" id="cfg-reload">Recarregar</button>
               </span>
             </h2>
+            <div id="perfil-auto-box" style="margin:10px 0 14px;padding:12px 14px;border-radius:10px;border:1px solid var(--lin);background:var(--bg2);display:none"></div>
             <form id="cfg-form">
               <div class="cfg-grid">
                 <div class="cfg-blk">
                   <h3>Modo & Captura</h3>
+                  <label class="cfg-chk"><input type="checkbox" name="autoPerfil"> <span><b>Perfil Progressivo Automático</b> (ajusta por nível e status)</span></label>
                   <label class="cfg-chk"><input type="checkbox" name="somenteLer"> <span>Modo Só Leitura (só observa)</span></label>
                   <label class="cfg-row"><span>Captura</span>
                     <select name="modoCaptura">
@@ -2054,6 +2057,44 @@ async function atualizar() {
   $('h-nick').textContent = s.nick ?? '—';
   $('h-vip').hidden = !s.bonus?.vip;
   if (s.bonus?.vip) $('h-vip').innerHTML = `VIP <b>${s.bonus.vipPermanente ? 'permanente' : dur(s.bonus.vipMin)}</b>`;
+  const pa = s.extras?.perfilAuto;
+  if ($('h-fase')) {
+    $('h-fase').hidden = !pa?.fase;
+    if (pa?.fase) {
+      $('h-fase').className = 'chip ' + (pa.ativo ? 'on' : '');
+      $('h-fase').innerHTML = `${pa.ativo ? '⚡ ' : ''}<b>${esc(pa.fase.nome)}</b>${pa.ativo ? '' : ' (manual)'}`;
+      $('h-fase').title = `${pa.fase.nome} (${pa.fase.faixa}) — ${pa.fase.foco}`;
+    }
+  }
+  if ($('perfil-auto-box')) {
+    const bx = $('perfil-auto-box');
+    if (pa?.fase) {
+      bx.style.display = 'block';
+      const aj = pa.ajustes ?? {};
+      const chips = [
+        `<span class="chip ${pa.ativo ? 'on' : ''}">${pa.ativo ? '⚡ Auto-Adaptativo ativo' : 'Manual (desligado)'}</span>`,
+        `<span class="chip accent"><b>${esc(pa.fase.nome)}</b> · ${esc(pa.fase.faixa)}</span>`,
+        pa.fase.proximoNivel ? `<span class="chip">próx. fase em <b>${n(pa.fase.faltamNiveis)}</b> níveis (Nv ${n(pa.fase.proximoNivel)})</span>` : `<span class="chip">fase máxima</span>`,
+      ].join(' ');
+      const resumoAj = [
+        `Medir degraus: <b>${aj.huntMedir ? `Sim (a cada ${n(aj.medirValidadeNiveis)} nvs)` : 'Não (sobe direto)'}</b>`,
+        `Poção: <b>${Math.round((aj.hpLimiar ?? 0.6) * 100)}% HP</b>`,
+        `Teto hunt: <b>+${n(aj.huntAcimaPokemon)} nvs</b>`,
+        `Estoques: <b>${n(aj.minPocoes)} poç · ${n(aj.minRevives)} rev · ${n(aj.minBolas)} bolas</b>`,
+        `Ouro piso: <b>${aj.ouroPiso ? c(aj.ouroPiso) : 'desligado'}</b>`,
+      ].join(' · ');
+      const dicasHtml = (pa.dicas ?? []).length
+        ? `<div class="mini" style="margin-top:8px;color:var(--aviso, #d99b26)"><b>Diagnóstico da conta:</b> ${pa.dicas.map((d) => esc(d)).join(' · ')}</div>`
+        : '';
+      const regrasExtra = (pa.regrasAtivas ?? []).slice(1);
+      const regrasHtml = regrasExtra.length
+        ? `<div class="mini" style="margin-top:4px;color:var(--ok)"><b>Adaptação em tempo real:</b> ${regrasExtra.map((r) => esc(r)).join(' · ')}</div>`
+        : '';
+      bx.innerHTML = `<div class="chips" style="margin-bottom:6px">${chips}</div><div class="mini">${esc(pa.fase.foco)}</div><div class="mini fraco" style="margin-top:6px">${resumoAj}</div>${regrasHtml}${dicasHtml}`;
+    } else {
+      bx.style.display = 'none';
+    }
+  }
 
   const eu = s.equipe.find((p) => p.ativo), hs = s.huntSessao ?? {}, cedo = s.minutos < 5;
   const area = s.noCentro ? 'Centro' : s.hunt?.area ?? '—';
@@ -2315,6 +2356,7 @@ async function carregarBotConfig() {
 }
 if ($('cfg-reload')) $('cfg-reload').onclick = carregarBotConfig;
 const CFG_PERFIL_IDEAL = {
+  autoPerfil: true, reaplicarPerfil: true,
   somenteLer: false, modoCaptura: 'vip', margemNivel: 0, huntAcimaPokemon: 20, hpLimiar: 0.6,
   gerirEquipe: true, equipeMax: 5, timeForte: false, evoluir: true,
   autoVenda: true, colecaoNotaMin: 3.5, prey: true, pvp: true,
@@ -2344,7 +2386,7 @@ if ($('cfg-form')) {
     e.preventDefault();
     const f = e.currentTarget, msg = $('cfg-msg');
     const body = { salvarEnv: !!$('cfg-salvar-env')?.checked };
-    for (const k of ['somenteLer', 'gerirEquipe', 'timeForte', 'evoluir', 'autoVenda', 'prey', 'pvp', 'sacrificio', 'bosses', 'raid', 'topCatch', 'pokedex']) {
+    for (const k of ['autoPerfil', 'somenteLer', 'gerirEquipe', 'timeForte', 'evoluir', 'autoVenda', 'prey', 'pvp', 'sacrificio', 'bosses', 'raid', 'topCatch', 'pokedex']) {
       if (f.elements[k]) body[k] = f.elements[k].checked;
     }
     for (const k of ['margemNivel', 'huntAcimaPokemon', 'equipeMax', 'colecaoNotaMin', 'pokedexMaxMin']) {
