@@ -1506,13 +1506,15 @@ function cuidarDosDrops() {
     const reais = deles.filter((p) => p >= piso); const iscas = deles.length - reais.length;
     const realMin = reais.length ? Math.min(...reais) : null;
     // alvo: 1 abaixo do mais barato de verdade; sem ninguém acima do piso, logo abaixo da média de 7 dias
-    const alvo = CFG.vdMinimo ? 2 : realMin != null ? Math.max(piso, realMin - CFG.vdAbaixo) : Math.max(piso, Math.round(md.media * 0.95));
+    // VD_MINIMO=1 aplica 2 Gemas só para pedras de evolução (nunca derruba itens raros de VD_ITENS_EXTRA como Boss Token)
+    const usaMinimo = CFG.vdMinimo && / Stone$/.test(nome);
+    const alvo = usaMinimo ? 2 : realMin != null ? Math.max(piso, realMin - CFG.vdAbaixo) : Math.max(piso, Math.round(md.media * 0.95));
     const baratos = L.linhas.filter((a) => !nossos.has(a.id)).sort((x, y) => x.preco - y.preco).slice(0, 5).map((a) => `${a.qtd}×${a.preco}`).join(' ');
     const quem = `mais barato de verdade ${realMin ?? '—'}${iscas ? `, ${iscas} anúncio(s) abaixo do piso ignorado(s)` : ''}, média ${Math.round(md.media)}, piso ${piso}; os 5 mais baratos: ${baratos || '—'}`;
     if (meu) {
       if (agora >= (meu.editavelEm ?? 0) && agora - (meu.editadoEm ?? 0) > 30 * 60_000) {
         // desce se alguém de verdade está mais barato; sobe se ficamos baratos demais (mais de 5% abaixo do alvo)
-        const muda = alvo < meu.preco || (!CFG.vdMinimo && alvo > meu.preco * 1.05);
+        const muda = alvo < meu.preco || (!usaMinimo && alvo > meu.preco * 1.05);
         if (muda) { meu.editadoEm = agora; VD.ultimo = agora; log(`drops: ${nome} de ${meu.preco} para ${alvo} Gemas (${quem})`); return enviar({ t: 'market.editar', id: meu.id, preco: alvo, moeda: 'orb' }); }
       }
       continue;
