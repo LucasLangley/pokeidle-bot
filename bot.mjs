@@ -416,8 +416,8 @@ function degrauMedido(candsIn, lv, regioes) {
     const m = M[`${area}:${n}`];
     if (eco) return m.ouro / m.ouroSeg;
     const xps = m.xp / m.seg;
-    // penaliza hunt que queima poção e dá prejuízo líquido de ouro (ex.: Breloom 700 vs Grovyle 650)
-    const prejuizo = temLucro && (m.ouroSeg ?? 0) >= 60 && (m.ouro / m.ouroSeg) < 0;
+    // penaliza hunt que queima poção e dá prejuízo líquido de ouro (só a partir do Nv 200; no início prioriza upar rápido)
+    const prejuizo = lv >= 200 && temLucro && (m.ouroSeg ?? 0) >= 60 && (m.ouro / m.ouroSeg) < 0;
     return prejuizo ? xps * 0.82 : xps;
   };
   let melhor = [...cands].sort((a, b) => metrica(b) - metrica(a))[0];
@@ -445,8 +445,10 @@ function patrimonioOuro(e) {
     + Object.entries(PRECO_BOLA).reduce((s, [id, pr]) => s + (b[id] ?? 0) * pr, 0);
 }
 // modo economia: abaixo de OURO_PISO escolhe o degrau pelo ouro/h medido; sai quando passa de 2× o piso
+// só ativa a partir do Nv 150 (contas novas têm menos de 200k de ouro e precisam focar em XP/h, não em ouro/h)
 function modoEconomia() {
-  const g = S.eu?.gold; if (g == null || !CFG.ouroPiso) return false;
+  const g = S.eu?.gold;
+  if (g == null || !CFG.ouroPiso || (S.eu?.level ?? 1) < 150) { if (S.economia) S.economia = false; return false; }
   if (!S.economia && g < CFG.ouroPiso) { S.economia = true; S.ultimoDegrauMed = null; log(`modo economia: ouro ${Math.round(g).toLocaleString('pt-BR')} abaixo de ${CFG.ouroPiso.toLocaleString('pt-BR')}; escolho a hunt pelo ouro/h até passar de ${(2 * CFG.ouroPiso).toLocaleString('pt-BR')}`); }
   else if (S.economia && g > 2 * CFG.ouroPiso) { S.economia = false; S.ultimoDegrauMed = null; log('modo economia: desligado, ouro recuperado; volto a escolher pela XP/h'); }
   return S.economia;
@@ -520,8 +522,8 @@ function huntAlvo() {
   const base = elegiveis.length ? elegiveis : niveis;
   const idx = Math.min(recuos, base.length - 1);
   let nivel = base[idx];
-  // em economia compara 4 degraus; normal, os 3 de cima (evita pular um degrau 8× muito melhor logo abaixo)
-  const nCands = modoEconomia() ? 4 : 3;
+  // em economia compara 4 degraus; abaixo do Nv 200 compara 2 (sobe rápido); Nv 200+ compara 3 (evita pular um degrau melhor logo abaixo)
+  const nCands = modoEconomia() ? 4 : lv < 200 ? 2 : 3;
   if (CFG.huntMedir && !CFG.huntFixa) nivel = degrauMedido(base.slice(idx, idx + nCands), lv, regioes) ?? nivel;
   const opcoes = S.hunts.filter((h) => h.nivel === nivel && regioes.includes(h.area));
   // fica na hunt atual se ela já é desse degrau; senão, a de mais spawns (empate: a primeira)
@@ -616,13 +618,14 @@ function tentarTrocaPendente() {
   enviar({ t: 'hunt.select', slug: p.slug });
 }
 
-function comprar(kind, id, qty, preco) {
+function comprar(kind, id, qty, preco, emergencia = false) {
   const agora = Date.now();
   if (agora < (S.loja.pausadoAte ?? 0)) return false;
   if (S.loja.aguardando && agora - S.loja.desde < 8_000) return false;
   const ouro = S.eu?.gold ?? 0;
-  const disponivel = Math.max(0, ouro - (CFG.ouroPiso ?? 0));
-  const max = Math.floor((Math.min(disponivel, ouro * CFG.gastoMaxFracao)) / preco);
+  // OURO_PISO não trava compras essenciais de sobrevivência (poções, revives e bolas), senão contas novas com < 200k ficam sem nada
+  let max = Math.floor((ouro * CFG.gastoMaxFracao) / preco);
+  if (emergencia && max === 0 && ouro >= preco) max = 1;
   const q = Math.min(Math.min(qty, 999), max);
   if (q <= 0) return false;
   S.loja.aguardando = true;
@@ -661,39 +664,39 @@ function cuidarDoEstoque() {
 
   // Compra até 3× o mínimo de uma vez (inspirado no PokeIdle-Tools), com cooldown independente por categoria
   // e prioridade máxima para qualquer categoria zerada (nunca mais uma categoria trava a outra!)
-  const tentarBola = () => {
+  const tentarBola = (emerg = false) => {
     if (CFG.modoCaptura === 'nao') return false;
     if (agora - ult.bola < (totalBolas === 0 ? 12_000 : 45_000)) return false;
     const meta = Math.max(CFG.minBolas * 3, 250);
     if (bolaAlvo?.priceGold && temAlvo < CFG.minBolas) {
-      if (comprar('ball', bolaAlvo.id, meta - temAlvo, bolaAlvo.priceGold)) { ult.bola = agora; return true; }
+      if (comprar('ball', bolaAlvo.id, meta - temAlvo, bolaAlvo.priceGold, emerg)) { ult.bola = agora; return true; }
     } else if (totalBolas < CFG.minBolas) {
       const poke = S.bolas.find((b) => b.id === 1);
-      if (poke?.priceGold && comprar('ball', 1, meta - totalBolas, poke.priceGold)) { ult.bola = agora; return true; }
+      if (poke?.priceGold && comprar('ball', 1, meta - totalBolas, poke.priceGold, emerg)) { ult.bola = agora; return true; }
     }
     return false;
   };
-  const tentarPocao = () => {
+  const tentarPocao = (emerg = false) => {
     if (agora - ult.pocao < (totalPocoes === 0 ? 12_000 : 45_000)) return false;
     const meta = Math.max(CFG.minPocoes * 3, 180);
     if (totalPocoes < CFG.minPocoes) {
-      if (comprar('item', pocao.id, meta - totalPocoes, pocao.preco)) { ult.pocao = agora; return true; }
+      if (comprar('item', pocao.id, meta - totalPocoes, pocao.preco, emerg)) { ult.pocao = agora; return true; }
     }
     return false;
   };
-  const tentarRevive = () => {
+  const tentarRevive = (emerg = false) => {
     if (agora - ult.revive < (revives === 0 ? 15_000 : 60_000)) return false;
     const meta = Math.max(CFG.minRevives * 3, 30);
     if (revives < CFG.minRevives) {
-      if (comprar('item', REVIVE.id, meta - revives, REVIVE.preco)) { ult.revive = agora; return true; }
+      if (comprar('item', REVIVE.id, meta - revives, REVIVE.preco, emerg)) { ult.revive = agora; return true; }
     }
     return false;
   };
 
   // Emergência primeiro: se alguma categoria zerou, atende imediatamente
-  if (totalBolas === 0 && tentarBola()) return;
-  if (totalPocoes === 0 && tentarPocao()) return;
-  if (revives === 0 && tentarRevive()) return;
+  if (totalBolas === 0 && tentarBola(true)) return;
+  if (totalPocoes === 0 && tentarPocao(true)) return;
+  if (revives === 0 && tentarRevive(true)) return;
   // Reposição normal (uma compra por ciclo, mas cada categoria tem seu próprio cooldown de 45s — sem starvation)
   if (tentarBola()) return;
   if (tentarPocao()) return;
