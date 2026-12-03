@@ -2074,19 +2074,30 @@ async function atualizar() {
       const chips = [
         `<span class="chip ${pa.ativo ? 'on' : ''}">${pa.ativo ? '⚡ Auto-Adaptativo ativo' : 'Manual (desligado)'}</span>`,
         `<span class="chip accent"><b>${esc(pa.fase.nome)}</b> · ${esc(pa.fase.faixa)}</span>`,
+        `<span class="chip ${pa.vip ? 'on' : ''}">${pa.vip ? 'VIP · Auto-Catch servidor' : `Sem VIP · Captura ${esc(aj.modoCaptura ?? 'time')}`}</span>`,
+        pa.ativo && pa.salvarEnv ? `<span class="chip">💾 .env sincronizado</span>` : '',
         pa.fase.proximoNivel ? `<span class="chip">próx. fase em <b>${n(pa.fase.faltamNiveis)}</b> níveis (Nv ${n(pa.fase.proximoNivel)})</span>` : `<span class="chip">fase máxima</span>`,
-      ].join(' ');
+      ].filter(Boolean).join(' ');
+      const rotinas = [
+        aj.pvp ? 'PvP' : null,
+        aj.sacrificio ? 'Sacrifício' : null,
+        aj.raid ? 'Raid' : null,
+        aj.bosses ? 'Bosses' : null,
+        aj.venderDrops ? `Drops (${aj.vdMinimo ? '2 Gemas' : 'mercado'})` : null,
+      ].filter(Boolean);
       const resumoAj = [
+        `Captura: <b>${esc(aj.modoCaptura ?? '—')}</b>`,
         `Medir degraus: <b>${aj.huntMedir ? `Sim (a cada ${n(aj.medirValidadeNiveis)} nvs)` : 'Não (sobe direto)'}</b>`,
         `Poção: <b>${Math.round((aj.hpLimiar ?? 0.6) * 100)}% HP</b>`,
         `Teto hunt: <b>+${n(aj.huntAcimaPokemon)} nvs</b>`,
         `Estoques: <b>${n(aj.minPocoes)} poç · ${n(aj.minRevives)} rev · ${n(aj.minBolas)} bolas</b>`,
         `Ouro piso: <b>${aj.ouroPiso ? c(aj.ouroPiso) : 'desligado'}</b>`,
+        rotinas.length ? `Rotinas: <b>${rotinas.join(', ')}</b>` : 'Rotinas: <b>foco total em XP</b>',
       ].join(' · ');
       const dicasHtml = (pa.dicas ?? []).length
         ? `<div class="mini" style="margin-top:8px;color:var(--aviso, #d99b26)"><b>Diagnóstico da conta:</b> ${pa.dicas.map((d) => esc(d)).join(' · ')}</div>`
         : '';
-      const regrasExtra = (pa.regrasAtivas ?? []).slice(1);
+      const regrasExtra = (pa.regrasAtivas ?? []).slice(2);
       const regrasHtml = regrasExtra.length
         ? `<div class="mini" style="margin-top:4px;color:var(--ok)"><b>Adaptação em tempo real:</b> ${regrasExtra.map((r) => esc(r)).join(' · ')}</div>`
         : '';
