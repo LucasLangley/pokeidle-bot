@@ -299,6 +299,8 @@ function aplicarCampo(m) {
     if (b.c !== undefined) e.c = b.c;
     if (b.r !== undefined) e.r = b.r;
     if (b.mhp !== undefined) e.mhp = b.mhp;
+    if (b.lt !== undefined) e.looktype = b.lt;
+    if (b.looktype !== undefined) e.looktype = b.looktype;
     if (b.sh !== undefined) e.shiny = !!b.sh;
     if (b.tr !== undefined) e.treinador = !!b.tr;
     if (b.dn !== undefined) e.dono = b.dn;
@@ -3231,7 +3233,7 @@ function instantaneo() {
   return {
     agora: Date.now(), conectado: conexaoAtiva(), modoConexao: S.ponte?.aberta ? (S.ponteWsAberta ? 'navegador' : 'navegador-aguardando') : (S.ws?.readyState === 1 ? 'headless' : 'offline'), pausado: !!S.pausado, pausadoEm: S.pausadoEm ?? null, somenteLer: CFG.somenteLer,
     nick: CFG.nick, nivel: e.level, xpNivel: e.xpNivel, xpProximo: e.xpProximo, xp: e.xp, progresso: progressoNivel(e), ouro: e.gold, diamantes: e.diamonds, orbs: e.orbs,
-    hunt: hunt ? { slug: hunt.slug, nome: hunt.nome, nivel: hunt.nivel, area: hunt.area, manual: !!CFG.huntFixa, pendente: S.huntPendente ? { slug: S.huntPendente.slug, nome: S.hunts.find((h) => h.slug === S.huntPendente.slug)?.nome ?? S.huntPendente.slug } : null } : null, noCentro: !!e.noCentro, outlandTier: e.outlandTier,
+    hunt: hunt ? { slug: hunt.slug, nome: hunt.nome, nivel: hunt.nivel, area: hunt.area, lt: hunt.looktype ?? null, manual: !!CFG.huntFixa, pendente: S.huntPendente ? { slug: S.huntPendente.slug, nome: S.hunts.find((h) => h.slug === S.huntPendente.slug)?.nome ?? S.huntPendente.slug } : null } : null, noCentro: !!e.noCentro, outlandTier: e.outlandTier,
     xph: Math.round((xpAgora - (S.stats.xp0 ?? xpAgora)) / horas), ouroh: Math.round(((e.gold ?? 0) - (S.stats.ouro0 ?? 0) - (S.stats.ouroExtra ?? 0)) / horas), ouroExtra: S.stats.ouroExtra ?? 0,
     stats: S.stats, minutos: Math.round(onlineMs() / 60000), sniperPk: snPainel(), mapaCena: S.campoInit?.mapa ?? null,
     maxEquipe: S.maxEquipe ?? 5,
@@ -3260,7 +3262,30 @@ function instantaneo() {
     bolas: e.balls ?? {}, itens: e.items ?? {},
     nomesItens: Object.fromEntries([...ITEM_POR_NOME].filter(([, id]) => (e.items ?? {})[id] > 0).map(([nome, id]) => [id, nome])),
     posicoes: [...S.mobs.values()].map((m) => ({ s: m.slot, c: m.c, r: m.r, tr: !!m.treinador, ns: !!m.naoSelvagem, x: !!m.morto, n: m.nome })),
-    campo: (S.mobs.size ? [...S.mobs.values()].filter((m) => !m.treinador) : [...(S.vista ?? new Map()).values()].map((x) => ({ ...x, nome: x.nome ?? hunt?.nome, nivel: hunt?.nivel }))).map((m) => ({ nome: m.nome, nv: m.nivel, hp: m.hp, mhp: m.mhp, morto: !!m.morto, shiny: !!m.shiny, lt: LOOK_POR_NOME.get(m.nome) ?? null, slot: m.slot })),
+    selvagem: e.selvagem && !e.noCentro ? { slot: e.selvagem.slot, nome: e.selvagem.nome, nv: e.selvagem.level, hp: e.selvagem.hp, mhp: e.selvagem.maxHp, morto: false, shiny: !!e.selvagem.shiny, lt: e.selvagem.looktype ?? LOOK_POR_NOME.get(e.selvagem.nome) ?? hunt?.looktype ?? null } : null,
+    campo: (() => {
+      const selv = !e.noCentro ? e.selvagem : null;
+      const mobsCampo = [...S.mobs.values()].filter((m) => !m.treinador && !m.naoSelvagem);
+      const base = mobsCampo.length ? mobsCampo : [...(S.vista ?? new Map()).values()].map((x) => ({ ...x, nome: x.nome ?? selv?.nome ?? hunt?.nome, nivel: x.nivel ?? selv?.level ?? hunt?.nivel }));
+      const lista = base.map((m) => {
+        const hit = selv && selv.slot != null && m.slot === selv.slot ? selv : null;
+        const nome = hit?.nome ?? m.nome;
+        return {
+          nome,
+          nv: hit?.level ?? m.nivel,
+          hp: hit?.hp ?? m.hp,
+          mhp: hit?.maxHp ?? m.mhp,
+          morto: hit ? false : !!m.morto,
+          shiny: !!(hit?.shiny ?? m.shiny),
+          lt: hit?.looktype ?? m.looktype ?? (selv?.nome === nome ? selv.looktype : null) ?? LOOK_POR_NOME.get(nome) ?? hunt?.looktype ?? null,
+          slot: m.slot,
+        };
+      });
+      if (selv && !lista.some((x) => selv.slot != null && x.slot === selv.slot)) {
+        lista.unshift({ nome: selv.nome, nv: selv.level, hp: selv.hp, mhp: selv.maxHp, morto: false, shiny: !!selv.shiny, lt: selv.looktype ?? LOOK_POR_NOME.get(selv.nome) ?? hunt?.looktype ?? null, slot: selv.slot });
+      }
+      return lista;
+    })(),
     lives: ['twitch', 'kick'].map((k) => {
       const x = e[k] ?? {};
       return {

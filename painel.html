@@ -441,8 +441,8 @@
 
   /* Palco da cena "No jogo agora" */
   .palco {
-    position:relative; width:100%; height:340px;
-    border-radius:16px; overflow:hidden;
+    position:relative; width:100%; height:320px;
+    border-radius:14px; overflow:hidden;
     border:1px solid var(--border);
     background:radial-gradient(ellipse at 50% 25%, var(--scene2), var(--scene1) 75%);
   }
@@ -1127,11 +1127,13 @@
                   <span class="chip shiny" id="evento" hidden><span id="ev-t"></span> <b id="ev-fim"></b></span>
                   <span class="chip accent" id="h-xp" hidden>XP <b id="ev-x"></b></span>
                   <span class="chips" id="k-chips"></span>
+                  <button type="button" class="btn sm ghost" id="btn-cena-estilo" title="Alternar visual da arena"></button>
                   <button type="button" class="btn sm" id="btn-hero-curar" title="Curar equipe no Centro">Curar</button>
                   <button type="button" class="btn sm" id="btn-hero-centro" title="Ir ou voltar do Centro Pokémon">Centro</button>
                   <button type="button" class="btn sm ghost" data-ir="farm" data-sub="hunts">Hunts →</button>
                 </div>
               </div>
+              <div class="palco" id="palco-wrap"><canvas id="cena" aria-label="Seu pokemon ativo e os selvagens do campo"></canvas></div>
               <div class="dash-manual" id="d-manual-bar" hidden style="margin-top:4px">
                 <div class="dash-manual-itens" id="d-manual-itens"></div>
                 <button type="button" class="btn sm" id="d-manual-tudo">Devolver tudo ao bot</button>
@@ -1827,6 +1829,23 @@ function aplicarTema(k) {
 }
 $('temas').addEventListener('click', (e) => { const b = e.target.closest('button[data-t]'); if (b) aplicarTema(b.dataset.t); });
 const cor = (nome) => getComputedStyle(document.documentElement).getPropertyValue('--' + nome).trim();
+
+// ---- estilo da cena: integrado (padrão) ou clássico ----
+let estiloCena = 'dark';
+try { if (localStorage.getItem('pk-cena') === 'pkm') estiloCena = 'pkm'; } catch {}
+function atualizarEstiloCena() {
+  const w = $('palco-wrap'), b = $('btn-cena-estilo');
+  if (w) w.classList.toggle('classico', estiloCena === 'pkm');
+  if (b) b.textContent = estiloCena === 'pkm' ? 'Arena escura' : 'Arena clássica';
+}
+if ($('btn-cena-estilo')) {
+  $('btn-cena-estilo').onclick = () => {
+    estiloCena = estiloCena === 'pkm' ? 'dark' : 'pkm';
+    try { localStorage.setItem('pk-cena', estiloCena); } catch {}
+    atualizarEstiloCena();
+  };
+}
+atualizarEstiloCena();
 
 $('btn-avisos').onclick = () => {
   const f = $('faixa'), aberto = f.classList.toggle('aberto');
@@ -3199,10 +3218,13 @@ function avatar(t) {
 // O bot entrega em /mapa o recorte da hunt (tiles de 32 px do próprio jogo) e as peças usadas; aqui ele é desenhado
 // uma vez numa tela fora da vista (chão primeiro, depois objetos por profundidade, como no cliente: (x+y)*4096+4x)
 // e cada quadro recorta a área em volta do ponto de início da hunt. Sem mapa, a cena fica como antes.
-const MAPA_CENA = { nome: null, pronto: null, carregando: false };
+const MAPA_CENA = { nome: null, pronto: null, carregando: false, tentadoEm: 0 };
 function pedirMapaCena(nome) {
-  if (!nome || MAPA_CENA.carregando || MAPA_CENA.nome === nome) return;
+  if (!nome) { MAPA_CENA.nome = null; MAPA_CENA.pronto = null; return; }
+  if (MAPA_CENA.carregando || MAPA_CENA.nome === nome) return;
+  if (Date.now() - MAPA_CENA.tentadoEm < 3000) return;
   MAPA_CENA.carregando = true;
+  MAPA_CENA.tentadoEm = Date.now();
   fetch('/mapa').then((r) => (r.status === 200 ? r.json() : null)).then((m) => {
     if (!m) { MAPA_CENA.carregando = false; return; }
     const imgs = {}; let faltam = Object.keys(m.paginas).length;
@@ -3241,9 +3263,99 @@ function fundoMapa(ctx, W, H) {
   return true;
 }
 
+function desenharCena(t) {
+  if (abaAtual !== 'vivo') return;
+  const cv = $('cena'), s = ultimoEstado; if (!cv || !s) return;
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (!W || !H) return;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.imageSmoothingEnabled = false;
+  ctx.clearRect(0, 0, W, H);
+  pedirMapaCena(s.mapaCena);
+  const comMapa = !s.noCentro && fundoMapa(ctx, W, H);
+  const pkm = estiloCena === 'pkm';
+
+  if (!comMapa && !pkm) {
+    // linha sutil de chão na arena escura
+    ctx.strokeStyle = 'rgba(255,255,255,0.06)'; ctx.lineWidth = 1;
+    const hy = Math.round(H * 0.56) + 0.5;
+    ctx.beginPath(); ctx.moveTo(0, hy); ctx.lineTo(W, hy); ctx.stroke();
+  }
+
+  const avisoCentro = (titulo, sub, corTit) => {
+    if (comMapa) { ctx.fillStyle = 'rgba(10, 10, 18, 0.58)'; ctx.fillRect(0, 0, W, H); }
+    const darkTxt = comMapa || !pkm;
+    if (!comMapa && pkm) {
+      const bw = Math.min(W - 32, 340), bh = sub ? 66 : 44, bx = Math.round((W - bw) / 2), by = Math.round((H - bh) / 2);
+      ctx.fillStyle = '#fffdf6'; ctx.strokeStyle = '#383848'; ctx.lineWidth = 2.5;
+      roundRect(ctx, bx, by, bw, bh, 8); ctx.fill(); ctx.stroke();
+    }
+    ctx.fillStyle = corTit || (darkTxt ? '#f2effc' : '#262626');
+    ctx.font = '600 14px Inter, system-ui'; ctx.textAlign = 'center';
+    ctx.fillText(titulo, W / 2, sub ? H / 2 - 8 : H / 2 + 5);
+    if (sub) {
+      ctx.fillStyle = darkTxt ? 'rgba(242,239,252,0.78)' : '#555568';
+      ctx.font = '500 12.5px Inter, system-ui';
+      ctx.fillText(sub, W / 2, H / 2 + 14);
+    }
+  };
+
+  if (s.pausado) {
+    avisoCentro('Bot pausado — sessão liberada', 'Clique em "Ligar bot" no topo para retomar o farm', comMapa ? '#fbbf24' : cor('warn'));
+    return;
+  }
+  if (s.noCentro) {
+    avisoCentro('No Centro Pokémon, curando a equipe…', null, null);
+    return;
+  }
+
+  const eu = (s.equipe ?? []).find((p) => p.ativo);
+  const escEu = H < 250 ? 2.2 : 2.9;
+  if (eu) desenhar(ctx, eu, 2, Math.max(76, W * 0.19), H * 0.68, escEu, t, { treme: levouDano('eu', eu.hp) });
+
+  const listaCampo = (s.campo && s.campo.length) ? s.campo : (s.selvagem ? [s.selvagem] : []);
+  const todos = [...listaCampo].sort((a, b) => (a.morto - b.morto) || (b.shiny - a.shiny) || (a.slot ?? 0) - (b.slot ?? 0));
+  const baixo = H < 210, mobs = todos.slice(0, baixo ? (W < 420 ? 2 : 3) : 6).sort((a, b) => (a.slot ?? 0) - (b.slot ?? 0));
+  const area = { x: W * 0.42, w: W * 0.54 }, cols = baixo ? Math.max(1, mobs.length) : Math.min(3, Math.max(1, Math.ceil(mobs.length / 2))), linhas = Math.ceil(mobs.length / cols) || 1;
+  mobs.forEach((m, i) => {
+    const col = i % cols, l = Math.floor(i / cols);
+    const cx = area.x + (col + 0.5) * area.w / cols + (l % 2 ? area.w / cols / 5 : 0);
+    const chao = linhas > 1 ? H * 0.14 + (l + 1) * (H * 0.72 / linhas) - 18 : H * 0.68;
+    desenhar(ctx, m, 4, cx, chao, H < 260 ? 1.8 : 2.3, t, { compacto: linhas > 1 || baixo, morto: m.morto, treme: !m.morto && levouDano('m' + m.slot, m.hp), fase: i });
+  });
+  if (todos.length > mobs.length) {
+    const txt = `+ ${todos.length - mobs.length} no campo`;
+    ctx.font = '600 11px Inter, system-ui';
+    const tw = ctx.measureText(txt).width + 14;
+    if (comMapa || !pkm) {
+      ctx.fillStyle = 'rgba(12, 11, 20, 0.74)';
+      roundRect(ctx, Math.round(W - tw - 10), 8, Math.round(tw), 20, 6); ctx.fill();
+      ctx.fillStyle = '#f2effc';
+    } else {
+      ctx.fillStyle = '#12361a';
+    }
+    ctx.textAlign = 'right';
+    ctx.fillText(txt, W - 17, 22);
+  }
+  if (!mobs.length) {
+    const txt = 'aguardando selvagens…';
+    ctx.font = '500 13px Inter, system-ui';
+    const tw = ctx.measureText(txt).width + 20, cx = Math.round(W * 0.68), cy = Math.round(H * 0.6);
+    if (comMapa) {
+      ctx.fillStyle = 'rgba(12, 11, 20, 0.7)';
+      roundRect(ctx, Math.round(cx - tw / 2), cy - 16, Math.round(tw), 24, 7); ctx.fill();
+      ctx.fillStyle = 'rgba(242,239,252,0.86)';
+    } else {
+      ctx.fillStyle = pkm ? '#12361a' : cor('fraco');
+    }
+    ctx.textAlign = 'center';
+    ctx.fillText(txt, cx, cy);
+  }
+}
+
 function quadro(t) {
   requestAnimationFrame(quadro);
-  avatar(t); desenharBosses(t);
+  avatar(t); desenharBosses(t); desenharCena(t);
   if (abaAtual === 'vivo' && $('equipe')) pintarSpritesLivro($('equipe'));
   if (abaAtual === 'farm' && subAtuais.farm === 'depot' && $('dp-grid')) pintarSpritesLivro($('dp-grid'));
 }
